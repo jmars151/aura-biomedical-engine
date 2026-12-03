@@ -56,3 +56,13 @@ android/app/build/
 android/build/
 
 
+
+# Windows / Microsoft Store build outputs
+windows/staging/
+windows/packages/
+windows/AuraHost/bin/
+windows/AuraHost/obj/
+*.pfx
+*.msix
+*.appxupload
+*.msixupload

@@ -24,6 +24,9 @@ import {
 } from './auth/googleAuth';
 import { clearPersistedUser, persistUser, readPersistedUser } from './auth/session';
 import './App.css';
+// Windows / Microsoft Store build (vite build with VITE_TARGET=windows).
+// Google Identity Services is not used inside the Windows app.
+const IS_WINDOWS_APP = import.meta.env.VITE_TARGET === 'windows';
 import './DetailView.css';
 import './InteractionMap.css';
 import './BindingVisualizer.css';
@@ -1769,7 +1772,7 @@ function App() {
 
   // Web-only Google Identity Services — unchanged website path. Never initialize GSI in the Android WebView.
   useEffect(() => {
-    if (currentUser || isNativePlatform(Capacitor)) return;
+    if (currentUser || isNativePlatform(Capacitor) || IS_WINDOWS_APP) return;
 
     const initGoogleSignIn = () => {
       if (window.google) {
@@ -1884,7 +1887,8 @@ function App() {
         googleBusy={googleBusy}
         localBusy={isLoggingIn}
         googleAuthError={googleAuthError}
-        showHiddenGsiButton={!isNativePlatform(Capacitor)}
+        showHiddenGsiButton={!isNativePlatform(Capacitor) && !IS_WINDOWS_APP}
+        googleAvailable={!IS_WINDOWS_APP}
         onGoogleSignIn={handleGoogleSignIn}
         onGuestContinue={handleGuestContinue}
         onEmailSignIn={handleCustomLogin}
@@ -2977,7 +2981,7 @@ function App() {
                       </div>
                     </div>
 
-                    {/* AURA AI Executive Intelligence Digest & Target Score Card */}
+                    {/* AURA Executive Intelligence Digest & Target Score Card */}
                     <AURAExecutiveBriefing 
                       item={selectedItem} 
                       metrics={metrics} 
@@ -4293,7 +4297,7 @@ function AURAExecutiveBriefing({ item, metrics, fdaData, clinicalData, pubChemDa
           <div>
             <h3 style={{ margin: 0, fontSize: '14px', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               AURA Executive Intelligence Digest
-              <span style={{ fontSize: '10px', background: 'rgba(139, 92, 246, 0.15)', color: 'var(--accent-primary)', padding: '2px 8px', borderRadius: '12px', fontWeight: '700' }}>AI SCORE: {score}/100</span>
+              <span style={{ fontSize: '10px', background: 'rgba(139, 92, 246, 0.15)', color: 'var(--accent-primary)', padding: '2px 8px', borderRadius: '12px', fontWeight: '700' }}>TARGET SCORE: {score}/100</span>
             </h3>
             <p style={{ margin: '2px 0 0 0', fontSize: '11px', color: 'var(--text-muted)' }}>Multi-database target assessment & lead suitability brief</p>
           </div>
@@ -4562,7 +4566,7 @@ function ComparisonHeatmap({ comparisonList, comparisonDetails }) {
   if (!comparisonList || comparisonList.length === 0) return null;
 
   const metricsCols = [
-    { key: 'score', label: 'Target AI Score' },
+    { key: 'score', label: 'Target Score' },
     { key: 'weight', label: 'Mol. Weight (Da)' },
     { key: 'logP', label: 'LogP' },
     { key: 'donors', label: 'H-Donors' },

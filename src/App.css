@@ -2677,3 +2677,10 @@
 }
 
 
+
+/* Let grid columns shrink below their content width so detail views never
+   overflow sideways on 1100-1400px windows (wide tab rows scroll instead). */
+.grid-layout > * {
+  min-width: 0;
+}
+

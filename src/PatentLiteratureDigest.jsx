@@ -53,7 +53,7 @@ export default function PatentLiteratureDigest() {
         <div className="header-title">
           <BookOpen className="header-icon" size={24} />
           <div>
-            <h3>AI Patent & Scientific Literature Intelligence Digest</h3>
+            <h3>Patent & Scientific Literature Intelligence Digest</h3>
             <p className="subtitle">Synthesized IP claims, PubMed citations, and structural publication breakthroughs</p>
           </div>
         </div>
