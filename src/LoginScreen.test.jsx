@@ -101,6 +101,18 @@ describe('LoginScreen', () => {
     expect(screen.getByTestId('login-primary-actions').querySelectorAll('button')).toHaveLength(2);
   });
 
+  it('labels email sign-in as device-only so it is not mistaken for cloud auth', () => {
+    render(
+      <LoginScreen
+        onGoogleSignIn={() => {}}
+        onGuestContinue={() => {}}
+        onEmailSignIn={(e) => e.preventDefault()}
+      />
+    );
+    expect(screen.getByTestId('email-device-only-hint')).toHaveTextContent(/device/i);
+    expect(screen.getByTestId('email-device-only-hint')).toHaveTextContent(/never synced/i);
+  });
+
   it('hides technical details until expanded', () => {
     const failed = classifyGoogleAuthError({
       code: 'UNIMPLEMENTED',

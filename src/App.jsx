@@ -15,6 +15,7 @@ import LoginScreen from './LoginScreen';
 import { GUEST_USER } from './auth/guestUser';
 import {
   GOOGLE_WEB_CLIENT_ID,
+  NATIVE_GOOGLE_LOGIN_OPTIONS,
   classifyGoogleAuthError,
   initializeNativeGoogleSignIn,
   isNativePlatform,
@@ -22,7 +23,15 @@ import {
   signInWithNativeGoogle,
   userFromIdToken,
 } from './auth/googleAuth';
+import {
+  clearGoogleIdToken,
+  ensureGoogleIdToken,
+  refreshWebGoogleIdToken,
+  storeGoogleIdToken,
+} from './auth/googleIdToken';
+import { canCloudSyncLibrary, loadCloudLibrary, saveCloudLibrary } from './auth/libraryClient';
 import { clearPersistedUser, persistUser, readPersistedUser } from './auth/session';
+import { apiUrl } from './lib/apiOrigin';
 import './App.css';
 // Windows / Microsoft Store build (vite build with VITE_TARGET=windows).
 // Google Identity Services is not used inside the Windows app.
@@ -840,7 +849,7 @@ function App() {
     const interval = setInterval(() => {
       activeRealJobs.forEach(async (job) => {
         try {
-          const res = await fetch(`/api/align?jobId=${job.jobId}`);
+          const res = await fetch(`${apiUrl('/api/align')}?jobId=${job.jobId}`);
           if (res.ok) {
             let data;
             try {
@@ -913,12 +922,12 @@ function App() {
     setIsSubmittingAlignment(true);
     try {
       const accessions = comparedProteins.map(p => p.id);
-      const res = await fetch('/api/align', {
+      const res = await fetch(apiUrl('/api/align'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ accessions, email: currentUser?.email }),
+        body: JSON.stringify({ accessions }),
       });
 
       if (!res.ok) {
@@ -1189,8 +1198,8 @@ function App() {
     
     try {
       const [resAln, resTree] = await Promise.all([
-        fetch(`/api/align?jobId=${job.jobId}&result=true`),
-        fetch(`/api/align?jobId=${job.jobId}&tree=true`)
+        fetch(`${apiUrl('/api/align')}?jobId=${job.jobId}&result=true`),
+        fetch(`${apiUrl('/api/align')}?jobId=${job.jobId}&tree=true`)
       ]);
       
       if (!resAln.ok) {
@@ -1359,7 +1368,28 @@ function App() {
   const [glassmorphismIntensity, setGlassmorphismIntensity] = useState(80);
   const [darkMode, setDarkMode] = useState(true);
 
-  // Sync state on user change
+  const getLibraryAccessToken = useCallback(async () => {
+    return ensureGoogleIdToken({
+      isNative: isNativePlatform(Capacitor),
+      refreshWeb: refreshWebGoogleIdToken,
+      refreshNative: async () => {
+        const { SocialLogin } = await import('@capgo/capacitor-social-login');
+        return signInWithNativeGoogle({
+          SocialLogin,
+          webClientId: GOOGLE_WEB_CLIENT_ID,
+          silent: true,
+          loginTimeoutMs: 12_000,
+          loginOptions: {
+            ...NATIVE_GOOGLE_LOGIN_OPTIONS,
+            filterByAuthorizedAccounts: true,
+            autoSelectEnabled: true,
+          },
+        });
+      },
+    });
+  }, []);
+
+  // Sync state on user change. Guest and unverified email stay on-device only.
   useEffect(() => {
     if (!currentUser) {
       return;
@@ -1367,121 +1397,106 @@ function App() {
     
     let isMounted = true;
     const userKey = `aura_user_data_${currentUser.email}`;
-    
+
+    const applyLocalData = (parsed) => {
+      setLibraryItems(parsed.libraryItems || []);
+      setGlassmorphismIntensity(parsed.glassmorphismIntensity ?? 80);
+      setDarkMode(parsed.darkMode ?? true);
+      if (parsed.pendingAnalyses) {
+        setPendingAnalyses(parsed.pendingAnalyses);
+        prevAnalysesRef.current = parsed.pendingAnalyses;
+      }
+      setNotifications(parsed.notifications || []);
+    };
+
+    const seedDefaultData = () => {
+      const defaultLibrary = [
+        { name: 'Imatinib', id: 'CHEMBL941', type: 'Drug', status: 'Approved' },
+        { name: 'Aspirin', id: 'CHEMBL25', type: 'Drug', status: 'Approved' },
+        { name: 'BRCA1', id: 'P38398', type: 'Protein', status: 'Active' }
+      ];
+      const welcomeMsg = {
+        id: `welcome-${Date.now()}`,
+        title: 'Welcome to AURA!',
+        message: `Hello ${currentUser.name}, welcome to the AURA Biomedical Intelligence Engine. We're excited to help you streamline your research. Check here for live system notifications and analysis updates.`,
+        type: 'welcome',
+        read: false,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date().toLocaleDateString()
+      };
+      const upgradeNotif = {
+        id: 'system-upgrade-v2',
+        title: 'System Upgrade: 5 New Data Feeds',
+        message: 'AURA has successfully integrated live data feeds from Europe PMC (publications), Ensembl (genomics), GTEx Portal (expression), GWAS Catalog (clinvar variants), and RCSB PDB (crystal structures selector). Explore target profiles to view them!',
+        type: 'info',
+        read: false,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date().toLocaleDateString()
+      };
+      const initialNotifications = [upgradeNotif, welcomeMsg];
+
+      setLibraryItems(defaultLibrary);
+      setGlassmorphismIntensity(80);
+      setDarkMode(true);
+      setNotifications(initialNotifications);
+      prevAnalysesRef.current = INITIAL_PENDING_ANALYSES;
+
+      return {
+        libraryItems: defaultLibrary,
+        glassmorphismIntensity: 80,
+        darkMode: true,
+        pendingAnalyses: INITIAL_PENDING_ANALYSES,
+        notifications: initialNotifications
+      };
+    };
+
     async function syncUserData() {
       try {
-        const response = await fetch(`/api/library?email=${encodeURIComponent(currentUser.email)}`);
-        if (!response.ok) throw new Error('Failed to fetch from server');
-        const resJson = await response.json();
-        
-        if (isMounted) {
-          if (resJson.status === 'success' && resJson.data) {
-            const data = resJson.data;
-            setLibraryItems(data.libraryItems || []);
-            setGlassmorphismIntensity(data.glassmorphismIntensity ?? 80);
-            setDarkMode(data.darkMode ?? true);
-            if (data.pendingAnalyses) {
-              setPendingAnalyses(data.pendingAnalyses);
-              prevAnalysesRef.current = data.pendingAnalyses;
-            }
-            if (data.notifications) {
-              setNotifications(data.notifications);
-            }
-            // Also update local storage to keep them in sync
-            localStorage.setItem(userKey, JSON.stringify(data));
-          } else {
-            // No data on server, check local storage
-            const savedData = localStorage.getItem(userKey);
-            if (savedData) {
-              const parsed = JSON.parse(savedData);
-              setLibraryItems(parsed.libraryItems || []);
-              setGlassmorphismIntensity(parsed.glassmorphismIntensity ?? 80);
-              setDarkMode(parsed.darkMode ?? true);
-              if (parsed.pendingAnalyses) {
-                setPendingAnalyses(parsed.pendingAnalyses);
-                prevAnalysesRef.current = parsed.pendingAnalyses;
-              }
-              setNotifications(parsed.notifications || []);
-              
-              // Push local storage data to server
-              await fetch('/api/library', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  email: currentUser.email,
-                  ...parsed
-                })
-              });
-            } else {
-              // Create default settings
-              const defaultLibrary = [
-                { name: 'Imatinib', id: 'CHEMBL941', type: 'Drug', status: 'Approved' },
-                { name: 'Aspirin', id: 'CHEMBL25', type: 'Drug', status: 'Approved' },
-                { name: 'BRCA1', id: 'P38398', type: 'Protein', status: 'Active' }
-              ];
-              const welcomeMsg = {
-                id: `welcome-${Date.now()}`,
-                title: 'Welcome to AURA!',
-                message: `Hello ${currentUser.name}, welcome to the AURA Biomedical Intelligence Engine. We're excited to help you streamline your research. Check here for live system notifications and analysis updates.`,
-                type: 'welcome',
-                read: false,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date().toLocaleDateString()
-              };
-              const upgradeNotif = {
-                id: 'system-upgrade-v2',
-                title: 'System Upgrade: 5 New Data Feeds',
-                message: 'AURA has successfully integrated live data feeds from Europe PMC (publications), Ensembl (genomics), GTEx Portal (expression), GWAS Catalog (clinvar variants), and RCSB PDB (crystal structures selector). Explore target profiles to view them!',
-                type: 'info',
-                read: false,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date().toLocaleDateString()
-              };
-              const initialNotifications = [upgradeNotif, welcomeMsg];
-              
-              setLibraryItems(defaultLibrary);
-              setGlassmorphismIntensity(80);
-              setDarkMode(true);
-              setNotifications(initialNotifications);
-              prevAnalysesRef.current = INITIAL_PENDING_ANALYSES;
-              
-              const defaultData = {
-                libraryItems: defaultLibrary,
-                glassmorphismIntensity: 80,
-                darkMode: true,
-                pendingAnalyses: INITIAL_PENDING_ANALYSES,
-                notifications: initialNotifications
-              };
-              
-              localStorage.setItem(userKey, JSON.stringify(defaultData));
-              
-              // Push to server
-              await fetch('/api/library', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  email: currentUser.email,
-                  ...defaultData
-                })
-              });
-            }
+        if (canCloudSyncLibrary(currentUser)) {
+          const cloud = await loadCloudLibrary({
+            user: currentUser,
+            getAccessToken: getLibraryAccessToken,
+          });
+          if (!isMounted) return;
+          if (cloud.ok && cloud.data) {
+            applyLocalData(cloud.data);
+            localStorage.setItem(userKey, JSON.stringify(cloud.data));
+            setIsLoaded(true);
+            return;
           }
-          // Mark state as fully loaded so future changes will sync to server
-          setIsLoaded(true);
         }
+
+        const savedData = localStorage.getItem(userKey);
+        if (savedData) {
+          const parsed = JSON.parse(savedData);
+          applyLocalData(parsed);
+          if (canCloudSyncLibrary(currentUser)) {
+            await saveCloudLibrary({
+              user: currentUser,
+              getAccessToken: getLibraryAccessToken,
+              data: parsed,
+            }).catch((err) => console.warn('Cloud library save skipped:', err));
+          }
+        } else {
+          const defaultData = seedDefaultData();
+          localStorage.setItem(userKey, JSON.stringify(defaultData));
+          if (canCloudSyncLibrary(currentUser)) {
+            await saveCloudLibrary({
+              user: currentUser,
+              getAccessToken: getLibraryAccessToken,
+              data: defaultData,
+            }).catch((err) => console.warn('Cloud library save skipped:', err));
+          }
+        }
+        if (isMounted) setIsLoaded(true);
       } catch (err) {
-        console.error('Error syncing user data with server:', err);
-        // Fallback to local storage if server is offline
+        console.error('Error syncing user data:', err);
         if (isMounted) {
           const savedData = localStorage.getItem(userKey);
           if (savedData) {
-            const parsed = JSON.parse(savedData);
-            setLibraryItems(parsed.libraryItems || []);
-            setGlassmorphismIntensity(parsed.glassmorphismIntensity ?? 80);
-            setDarkMode(parsed.darkMode ?? true);
-            if (parsed.pendingAnalyses) {
-              setPendingAnalyses(parsed.pendingAnalyses);
-              prevAnalysesRef.current = parsed.pendingAnalyses;
+            try {
+              applyLocalData(JSON.parse(savedData));
+            } catch {
+              // ignore corrupt local data
             }
-            setNotifications(parsed.notifications || []);
           }
           setIsLoaded(true);
         }
@@ -1493,9 +1508,9 @@ function App() {
     return () => {
       isMounted = false;
     };
-  }, [currentUser]);
+  }, [currentUser, getLibraryAccessToken]);
 
-  // Sync state back to localStorage and server
+  // Sync state back to localStorage, and to the cloud only for Google-verified users.
   useEffect(() => {
     if (!currentUser || !isLoaded) return;
     const userKey = `aura_user_data_${currentUser.email}`;
@@ -1507,19 +1522,18 @@ function App() {
       notifications
     };
     
-    // Save to local storage
     localStorage.setItem(userKey, JSON.stringify(currentData));
-    
-    // Save to server
-    fetch('/api/library', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: currentUser.email,
-        ...currentData
-      })
+
+    if (!canCloudSyncLibrary(currentUser)) {
+      return;
+    }
+
+    saveCloudLibrary({
+      user: currentUser,
+      getAccessToken: getLibraryAccessToken,
+      data: currentData,
     }).catch(err => console.error('Error syncing user library to server:', err));
-  }, [libraryItems, glassmorphismIntensity, darkMode, pendingAnalyses, notifications, currentUser, isLoaded]);
+  }, [libraryItems, glassmorphismIntensity, darkMode, pendingAnalyses, notifications, currentUser, isLoaded, getLibraryAccessToken]);
 
 
   // Apply glassmorphism intensity CSS variable
@@ -1560,6 +1574,7 @@ function App() {
       const userData = userFromIdToken(response?.credential);
 
       if (userData) {
+        storeGoogleIdToken(response.credential);
         setTimeout(() => {
           if (generation !== loginGenerationRef.current) {
             setIsLoggingIn(false);
@@ -1647,6 +1662,7 @@ function App() {
     setGoogleAuthError(null);
     setIsLoaded(false);
     setIsLoggingIn(true);
+    clearGoogleIdToken();
     setTimeout(() => {
       setCurrentUser(userData);
       persistUser(userData);
@@ -1680,6 +1696,7 @@ function App() {
     setIsLoaded(false);
     setCurrentUser(null);
     clearPersistedUser();
+    clearGoogleIdToken();
     setShowProfile(false);
     setNotifications([]);
     setShowNotifications(false);
@@ -5187,7 +5204,7 @@ function ContactView({ addNotification }) {
     try {
       let isSuccess = false;
       try {
-        const response = await fetch('/api/contact', {
+        const response = await fetch(apiUrl('/api/contact'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
