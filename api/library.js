@@ -1,160 +1,303 @@
-import { list, put } from '@vercel/blob';
+import { list, put, get } from '@vercel/blob';
 import fs from 'fs/promises';
 import path from 'path';
+import { OAuth2Client } from 'google-auth-library';
 
 const DB_PATH = path.join(process.cwd(), 'api', 'library_db.json');
 const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN;
 
-// Check if Vercel Blob is configured (either via static token or native Vercel OIDC)
-const isBlobConfigured = () => !!(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+export const DEFAULT_GOOGLE_WEB_CLIENT_ID =
+  '410691676577-k3e48h90p08r87u9ecgfhdrr6s3ml76h.apps.googleusercontent.com';
 
-// Read user data from Vercel Blob or local JSON file
-async function readUserData(email) {
-  // Safe filename replacing special characters
-  const filename = `aura_user_${email.replace(/[^a-zA-Z0-9_.-]/g, '_')}.json`;
-  
-  if (isBlobConfigured()) {
-    try {
-      const options = {};
-      if (BLOB_TOKEN) {
-        options.token = BLOB_TOKEN;
-      }
-      
-      const { blobs } = await list({
-        prefix: filename,
-        ...options
-      });
-      
-      if (blobs && blobs.length > 0) {
-        // Match exact pathname
-        const exactBlob = blobs.find(b => b.pathname === filename);
-        if (exactBlob) {
-          const response = await fetch(exactBlob.url);
-          if (response.ok) {
-            return await response.json();
-          }
-        }
-      }
-      return null;
-    } catch (err) {
-      console.error('Error reading from Vercel Blob cloud:', err);
-      throw err;
+const WINDOWS_APP_ORIGIN = 'https://app.aura.redplanetapps.example';
+
+const EXACT_ALLOWED_ORIGINS = new Set([
+  'https://aurabiomedical.com',
+  'https://www.aurabiomedical.com',
+  'capacitor://localhost',
+  'https://localhost',
+  'http://localhost',
+  WINDOWS_APP_ORIGIN,
+]);
+
+function isBlobConfigured() {
+  return !!(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+}
+
+export function getAllowedGoogleAudiences({
+  webClientId = process.env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID,
+  androidClientIds = process.env.GOOGLE_ANDROID_CLIENT_IDS || '',
+} = {}) {
+  const android = String(androidClientIds)
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return [...new Set([webClientId, ...android].filter(Boolean))];
+}
+
+export function isAllowedLibraryOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  if (EXACT_ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'https:' && url.hostname.endsWith('.vercel.app')) {
+      return true;
     }
+    if (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function applyLibraryCors(req, res) {
+  const origin = getHeader(req, 'origin');
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Authorization, Content-Type, Accept, X-Requested-With'
+  );
+  if (origin && isAllowedLibraryOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
+}
+
+function getHeader(req, name) {
+  const headers = req.headers || {};
+  if (typeof headers.get === 'function') {
+    return headers.get(name);
+  }
+  const direct = headers[name] || headers[name.toLowerCase()] || headers[name.toUpperCase()];
+  return Array.isArray(direct) ? direct[0] : direct;
+}
+
+export function extractBearerToken(req) {
+  const header = getHeader(req, 'authorization');
+  if (!header || typeof header !== 'string') return null;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+export function blobNameForSub(sub) {
+  const safe = String(sub).replace(/[^a-zA-Z0-9_.-]/g, '_');
+  return `aura_user_sub_${safe}.json`;
+}
+
+export function legacyBlobNameForEmail(email) {
+  return `aura_user_${String(email).replace(/[^a-zA-Z0-9_.-]/g, '_')}.json`;
+}
+
+function blobAuthOptions() {
+  return BLOB_TOKEN ? { token: BLOB_TOKEN } : {};
+}
+
+async function readBlobByPathname(filename) {
+  const auth = blobAuthOptions();
+
+  try {
+    const result = await get(filename, { access: 'private', ...auth });
+    if (result && result.statusCode && result.statusCode !== 200) {
+      // fall through to public/legacy
+    } else if (result?.stream) {
+      const text = await new Response(result.stream).text();
+      if (text) return JSON.parse(text);
+    }
+  } catch {
+    // Store may be public-only, or the object may not exist yet.
   }
 
-  // Fallback to local file database
+  try {
+    const { blobs } = await list({ prefix: filename, ...auth });
+    const exactBlob = blobs?.find((b) => b.pathname === filename);
+    if (exactBlob?.url) {
+      const response = await fetch(exactBlob.url);
+      if (response.ok) {
+        return await response.json();
+      }
+    }
+  } catch (err) {
+    console.error('Error reading from Vercel Blob:', err);
+    throw err;
+  }
+
+  return null;
+}
+
+async function writeBlobByPathname(filename, data) {
+  const payload = JSON.stringify(data);
+  const baseOptions = {
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    ...blobAuthOptions(),
+  };
+
+  try {
+    await put(filename, payload, { ...baseOptions, access: 'private' });
+    return;
+  } catch (privateErr) {
+    // Public Blob stores reject access: 'private'. Keep the pathname keyed by
+    // Google `sub` (unguessable compared to email) and never return the URL.
+    try {
+      await put(filename, payload, { ...baseOptions, access: 'public' });
+      return;
+    } catch (publicErr) {
+      console.error('Error writing to Vercel Blob:', privateErr, publicErr);
+      throw publicErr;
+    }
+  }
+}
+
+async function readLocalDb(key) {
   try {
     const content = await fs.readFile(DB_PATH, 'utf-8');
     const db = JSON.parse(content);
-    return db[email] || null;
+    return db[key] || null;
   } catch {
     return null;
   }
 }
 
-// Write user data to Vercel Blob or local JSON file
-async function writeUserData(email, data) {
-  const filename = `aura_user_${email.replace(/[^a-zA-Z0-9_.-]/g, '_')}.json`;
-
-  if (isBlobConfigured()) {
-    try {
-      const options = {
-        access: 'public',
-        addRandomSuffix: false,
-        allowOverwrite: true
-      };
-      if (BLOB_TOKEN) {
-        options.token = BLOB_TOKEN;
-      }
-      
-      await put(filename, JSON.stringify(data), options);
-      return;
-    } catch (err) {
-      console.error('Error writing to Vercel Blob cloud:', err);
-      throw err;
-    }
-  }
-
-  // Fallback to local file database
+async function writeLocalDb(key, data) {
+  let db = {};
   try {
-    let db = {};
-    try {
-      const content = await fs.readFile(DB_PATH, 'utf-8');
-      db = JSON.parse(content);
-    } catch {
-      // Ignore read error, start with empty database
-    }
-    
-    db[email] = data;
-    await fs.writeFile(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error writing to local database file:', err);
-    throw err;
+    const content = await fs.readFile(DB_PATH, 'utf-8');
+    db = JSON.parse(content);
+  } catch {
+    // start empty
   }
+  db[key] = data;
+  await fs.writeFile(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
 }
 
-export default async function handler(req, res) {
-  // CORS Headers
-  res.setHeader('Access-Control-Allow-Credentials', true);
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST,PUT');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
+export async function defaultReadUserRecord(key) {
+  if (isBlobConfigured()) {
+    return readBlobByPathname(key);
+  }
+  return readLocalDb(key);
+}
 
-  if (req.method === 'OPTIONS') {
-    res.status(200).end();
+export async function defaultWriteUserRecord(key, data) {
+  if (isBlobConfigured()) {
+    await writeBlobByPathname(key, data);
     return;
   }
+  await writeLocalDb(key, data);
+}
 
-  try {
-    if (req.method === 'GET') {
-      const { email } = req.query;
-      if (!email) {
-        return res.status(400).json({ status: 'error', message: 'Email query parameter is required' });
-      }
+export async function defaultVerifyGoogleIdToken(idToken, audiences = getAllowedGoogleAudiences()) {
+  const client = new OAuth2Client();
+  const ticket = await client.verifyIdToken({
+    idToken,
+    audience: audiences,
+  });
+  const payload = ticket.getPayload();
+  if (!payload?.sub) {
+    const error = new Error('Token missing subject');
+    error.statusCode = 401;
+    throw error;
+  }
+  return {
+    sub: payload.sub,
+    email: payload.email || null,
+    emailVerified: payload.email_verified === true,
+  };
+}
 
-      const userData = await readUserData(email);
+function unauthorized(res, message = 'Unauthorized') {
+  return res.status(401).json({ status: 'error', message });
+}
 
-      return res.status(200).json({
-        status: 'success',
-        data: userData,
-        diagnostics: {
-          isBlobConfigured: isBlobConfigured(),
-          tokenPresent: !!process.env.BLOB_READ_WRITE_TOKEN,
-          storeIdPresent: !!process.env.BLOB_STORE_ID,
-          nodeVersion: process.version
-        }
-      });
+export function createLibraryHandler({
+  verifyGoogleIdToken = defaultVerifyGoogleIdToken,
+  readUserRecord = defaultReadUserRecord,
+  writeUserRecord = defaultWriteUserRecord,
+} = {}) {
+  return async function handler(req, res) {
+    applyLibraryCors(req, res);
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
     }
 
-    if (req.method === 'POST') {
-      const { email, libraryItems, glassmorphismIntensity, darkMode, pendingAnalyses, notifications } = req.body;
-      if (!email) {
-        return res.status(400).json({ status: 'error', message: 'Email body parameter is required' });
+    try {
+      const token = extractBearerToken(req);
+      if (!token) {
+        return unauthorized(res, 'Missing bearer token');
       }
 
-      const userData = {
-        libraryItems: libraryItems || [],
-        glassmorphismIntensity: glassmorphismIntensity ?? 80,
-        darkMode: darkMode ?? true,
-        pendingAnalyses: pendingAnalyses || [],
-        notifications: notifications || [],
-        updatedAt: new Date().toISOString()
+      let identity;
+      try {
+        identity = await verifyGoogleIdToken(token);
+      } catch {
+        return unauthorized(res, 'Invalid token');
+      }
+
+      if (!identity?.sub) {
+        return unauthorized(res, 'Invalid token');
+      }
+
+      const recordKey = blobNameForSub(identity.sub);
+
+      const readWithMigration = async () => {
+        const existing = await readUserRecord(recordKey);
+        if (existing) return existing;
+
+        if (identity.email) {
+          const legacyKey = legacyBlobNameForEmail(identity.email);
+          const legacy = await readUserRecord(legacyKey);
+          if (legacy) {
+            const migrated = {
+              ...legacy,
+              migratedFromEmail: identity.email,
+              migratedAt: new Date().toISOString(),
+            };
+            await writeUserRecord(recordKey, migrated);
+            return migrated;
+          }
+        }
+
+        return null;
       };
 
-      await writeUserData(email, userData);
+      if (req.method === 'GET') {
+        const userData = await readWithMigration();
+        return res.status(200).json({
+          status: 'success',
+          data: userData,
+        });
+      }
 
-      return res.status(200).json({
-        status: 'success',
-        message: 'User settings saved successfully'
-      });
+      if (req.method === 'POST') {
+        const body = req.body || {};
+        const userData = {
+          libraryItems: body.libraryItems || [],
+          glassmorphismIntensity: body.glassmorphismIntensity ?? 80,
+          darkMode: body.darkMode ?? true,
+          pendingAnalyses: body.pendingAnalyses || [],
+          notifications: body.notifications || [],
+          updatedAt: new Date().toISOString(),
+        };
+        await writeUserRecord(recordKey, userData);
+        return res.status(200).json({
+          status: 'success',
+          message: 'User settings saved successfully',
+        });
+      }
+
+      return res.status(405).json({ status: 'error', message: 'Method Not Allowed' });
+    } catch (error) {
+      console.error('Error in library API handler:', error);
+      return res.status(500).json({ status: 'error', message: 'Internal Server Error' });
     }
-
-    return res.status(405).json({ status: 'error', message: 'Method Not Allowed' });
-  } catch (error) {
-    console.error('Error in library API handler:', error);
-    return res.status(500).json({ status: 'error', message: error.message || 'Internal Server Error' });
-  }
+  };
 }
+
+export default createLibraryHandler();

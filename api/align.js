@@ -82,7 +82,7 @@ export default async function handler(req, res) {
   // POST: Submit a new alignment job
   if (req.method === 'POST') {
     try {
-      const { accessions, email } = req.body;
+      const { accessions } = req.body;
 
       if (!accessions || !Array.isArray(accessions) || accessions.length < 2) {
         return res.status(400).json({
@@ -117,23 +117,9 @@ export default async function handler(req, res) {
 
       console.log('[Align] Submitting combined FASTA sequence to EMBL-EBI...');
 
-      // Resolve email: use user email if valid public domain, else use dynamic plus-aliased email
-      let submitEmail = '';
-      if (email && typeof email === 'string' && email.includes('@')) {
-        const cleanEmail = email.trim().toLowerCase();
-        // Check if the domain is one of our fake development domains
-        if (!cleanEmail.endsWith('@aura.org') && !cleanEmail.endsWith('@biotech.io')) {
-          submitEmail = cleanEmail;
-        }
-      }
-      
-      if (!submitEmail) {
-        // Fallback to a unique plus-aliased Gmail address to bypass rate limits and ensure valid domain
-        const randomSalt = Math.floor(100000 + Math.random() * 900000);
-        submitEmail = `aurabiomedical+${randomSalt}@gmail.com`;
-      }
-
-      console.log(`[Align] Using EBI submit email: ${submitEmail}`);
+      // Never forward end-user emails to EMBL-EBI. Use a fixed RPA contact.
+      const submitEmail = process.env.EBI_CONTACT_EMAIL || 'rpa@aurabiomedical.org';
+      console.log('[Align] Submitting to EMBL-EBI with the RPA contact email');
 
       const params = new URLSearchParams();
       params.append('email', submitEmail);
