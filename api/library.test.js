@@ -9,8 +9,10 @@ import {
   extractBearerToken,
   getAllowedGoogleAudiences,
   getLibraryStorageMode,
+  getPublicBlobListOptions,
   isAllowedLibraryOrigin,
   legacyBlobNameForEmail,
+  readPublicLegacyBlob,
 } from './library.js';
 
 function mockReq({ method = 'GET', headers = {}, query = {}, body = {} } = {}) {
@@ -368,6 +370,89 @@ describe('dual-store blob migration', () => {
     expect(postRes.body.message).toBe(PRIVATE_STORAGE_UNAVAILABLE_MESSAGE);
     expect(writePrivateRecord).not.toHaveBeenCalled();
     expect(Object.keys(publicStore)).toEqual([]);
+  });
+
+  it('lists legacy public blobs via OIDC (no RW token) when BLOB_STORE_ID is set', async () => {
+    expect(getPublicBlobListOptions({ publicToken: 'rw_public', storeId: 'store_public' })).toEqual({
+      token: 'rw_public',
+    });
+    expect(getPublicBlobListOptions({ publicToken: '', storeId: 'store_public' })).toEqual({
+      storeId: 'store_public',
+    });
+    expect(getPublicBlobListOptions({ publicToken: '', storeId: '' })).toBeNull();
+
+    const filename = legacyBlobNameForEmail('jane@example.com');
+    const listBlobs = vi.fn(async (options) => {
+      expect(options.prefix).toBe(filename);
+      expect(options.token).toBeUndefined();
+      expect(options.storeId).toBe('store_oidc_public');
+      return {
+        blobs: [{ pathname: filename, url: 'https://public.blob.vercel-storage.com/' + filename }],
+      };
+    });
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ libraryItems: [{ name: 'MigratedFromOidc' }] }),
+    }));
+
+    const data = await readPublicLegacyBlob(filename, {
+      publicToken: '',
+      storeId: 'store_oidc_public',
+      listBlobs,
+      fetchImpl,
+    });
+
+    expect(data.libraryItems[0].name).toBe('MigratedFromOidc');
+    expect(listBlobs).toHaveBeenCalledTimes(1);
+    expect(listBlobs.mock.calls[0][0]).not.toHaveProperty('token');
+  });
+
+  it('migrates via the OIDC public-store path when BLOB_READ_WRITE_TOKEN is absent', async () => {
+    const legacyKey = legacyBlobNameForEmail(identity.email);
+    const newKey = blobNameForSub(identity.sub);
+    const privateStore = {};
+    const writePrivateRecord = vi.fn(async (key, value) => {
+      privateStore[key] = value;
+    });
+    const readLegacyRecord = vi.fn(async (key) => {
+      expect(key).toBe(legacyKey);
+      return { libraryItems: [{ name: 'OidcGuestLib' }] };
+    });
+
+    const handler = createLibraryHandler({
+      verifyGoogleIdToken: async () => identity,
+      getStorageMode: () => 'private',
+      readPrivateRecord: async (key) => privateStore[key] ?? null,
+      writePrivateRecord,
+      readLegacyRecord,
+    });
+
+    const res = mockRes();
+    await handler(
+      mockReq({
+        method: 'GET',
+        headers: { authorization: 'Bearer valid' },
+      }),
+      res
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.libraryItems[0].name).toBe('OidcGuestLib');
+    expect(privateStore[newKey].libraryItems[0].name).toBe('OidcGuestLib');
+    expect(writePrivateRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not list the public store when neither a public token nor store id is configured', async () => {
+    const listBlobs = vi.fn();
+    await expect(
+      readPublicLegacyBlob('aura_user_nobody.json', {
+        publicToken: '',
+        storeId: '',
+        listBlobs,
+        fetchImpl: vi.fn(),
+      })
+    ).resolves.toBeNull();
+    expect(listBlobs).not.toHaveBeenCalled();
   });
 
   it('fails closed with 503 from env when only the old public token is set', async () => {

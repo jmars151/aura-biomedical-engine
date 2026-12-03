@@ -37,6 +37,23 @@ export function getLibraryStorageMode({
   return 'local';
 }
 
+/**
+ * Auth for reading the old public store. Master already listed blobs with no
+ * token when BLOB_STORE_ID was set (Vercel OIDC). A static public RW token is
+ * optional and must not be required for migration.
+ *
+ * Returns `{ token }` when a public RW token exists, `{ storeId }` for OIDC,
+ * or null when the public store is not configured at all.
+ */
+export function getPublicBlobListOptions({
+  publicToken = process.env[PUBLIC_BLOB_TOKEN_ENV],
+  storeId = process.env.BLOB_STORE_ID,
+} = {}) {
+  if (publicToken) return { token: publicToken };
+  if (storeId) return { storeId };
+  return null;
+}
+
 export function getAllowedGoogleAudiences({
   webClientId = process.env.GOOGLE_WEB_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID,
   androidClientIds = process.env.GOOGLE_ANDROID_CLIENT_IDS || '',
@@ -153,14 +170,22 @@ async function writePrivateBlob(filename, data) {
   }
 }
 
-async function readPublicLegacyBlob(filename) {
-  const token = process.env[PUBLIC_BLOB_TOKEN_ENV];
-  if (!token) return null;
+export async function readPublicLegacyBlob(
+  filename,
+  {
+    publicToken = process.env[PUBLIC_BLOB_TOKEN_ENV],
+    storeId = process.env.BLOB_STORE_ID,
+    listBlobs = list,
+    fetchImpl = fetch,
+  } = {}
+) {
+  const auth = getPublicBlobListOptions({ publicToken, storeId });
+  if (!auth) return null;
   try {
-    const { blobs } = await list({ prefix: filename, token });
+    const { blobs } = await listBlobs({ prefix: filename, ...auth });
     const exactBlob = blobs?.find((b) => b.pathname === filename);
     if (!exactBlob?.url) return null;
-    const response = await fetch(exactBlob.url);
+    const response = await fetchImpl(exactBlob.url);
     if (!response.ok) return null;
     return await response.json();
   } catch (err) {
