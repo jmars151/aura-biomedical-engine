@@ -122,7 +122,7 @@ export default function LoginScreen({
           )}
 
           <div className="divider-or" style={{ margin: '4px 0' }}>
-            <span>or enter your email</span>
+            <span>or enter your email (this device only)</span>
           </div>
 
           <form onSubmit={onEmailSignIn} className="custom-login-form" style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'center' }}>
@@ -142,6 +142,13 @@ export default function LoginScreen({
             >
               <span>Sign In with Email</span>
             </button>
+            <p
+              className="login-device-only-hint"
+              data-testid="email-device-only-hint"
+              style={{ margin: 0, maxWidth: '420px', textAlign: 'center', fontSize: '12px', color: 'var(--text-muted)' }}
+            >
+              Email sign-in is not verified. Your library stays on this device and is never synced to the cloud.
+            </p>
           </form>
         </div>
       </div>
