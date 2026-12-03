@@ -92,6 +92,7 @@ export function userFromIdToken(idToken) {
     role: payload.email.endsWith('@aura.org') ? 'Admin Access' : 'Standard Access',
     avatarSeed: payload.picture || payload.given_name || 'google',
     isGoogle: true,
+    sub: payload.sub || null,
   };
 }
 
@@ -250,6 +251,8 @@ export async function signInWithNativeGoogle({
   SocialLogin,
   webClientId = GOOGLE_WEB_CLIENT_ID,
   loginTimeoutMs = GOOGLE_LOGIN_TIMEOUT_MS,
+  loginOptions = NATIVE_GOOGLE_LOGIN_OPTIONS,
+  silent = false,
 } = {}) {
   if (isOffline()) {
     const error = new Error('No internet connection');
@@ -280,12 +283,15 @@ export async function signInWithNativeGoogle({
   // immediately unless MainActivity implements ModifiedMainActivityForSocialLoginPlugin.
   let loginResult;
   try {
-    loginResult = await loginOnce(NATIVE_GOOGLE_LOGIN_OPTIONS);
+    loginResult = await loginOnce(loginOptions);
   } catch (error) {
+    if (silent) {
+      throw error;
+    }
     if (isUninitializedProviderError(error)) {
       resetNativeGoogleInit();
       await initializeNativeGoogleSignIn(SocialLogin, webClientId);
-      loginResult = await loginOnce(NATIVE_GOOGLE_LOGIN_OPTIONS);
+      loginResult = await loginOnce(loginOptions);
     } else if (isNoCredentialError(error)) {
       // Plugin only auto-falls back from bottom UI. Force the standard
       // Sign in with Google picker once more with filtering disabled.

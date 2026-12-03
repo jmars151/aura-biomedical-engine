@@ -84,6 +84,7 @@ describe('token helpers', () => {
       email: 'jane@example.com',
       name: 'Jane Researcher',
       picture: 'https://example.com/a.png',
+      sub: '110169484474386276334',
     });
     expect(decodeJwt(token).email).toBe('jane@example.com');
     expect(userFromIdToken(token)).toEqual({
@@ -92,6 +93,7 @@ describe('token helpers', () => {
       role: 'Standard Access',
       avatarSeed: 'https://example.com/a.png',
       isGoogle: true,
+      sub: '110169484474386276334',
     });
   });
 
@@ -190,6 +192,23 @@ describe('native Google sign-in', () => {
     });
     expect(SocialLogin.initialize).not.toHaveBeenCalled();
     expect(SocialLogin.login).not.toHaveBeenCalled();
+  });
+
+  it('does not force the account picker during a silent token refresh', async () => {
+    const SocialLogin = {
+      initialize: vi.fn().mockResolvedValue(undefined),
+      login: vi.fn().mockRejectedValue({ message: 'NoCredentialException' }),
+    };
+
+    await expect(
+      signInWithNativeGoogle({
+        SocialLogin,
+        silent: true,
+        loginTimeoutMs: 1000,
+        loginOptions: { autoSelectEnabled: true, filterByAuthorizedAccounts: true, style: 'standard' },
+      })
+    ).rejects.toMatchObject({ message: 'NoCredentialException' });
+    expect(SocialLogin.login).toHaveBeenCalledTimes(1);
   });
 
   it('throws a token error when the plugin returns no ID token', async () => {
