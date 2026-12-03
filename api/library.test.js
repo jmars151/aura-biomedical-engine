@@ -1,10 +1,14 @@
 /** @vitest-environment node */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PRIVATE_BLOB_TOKEN_ENV,
+  PRIVATE_STORAGE_UNAVAILABLE_MESSAGE,
+  PUBLIC_BLOB_TOKEN_ENV,
   blobNameForSub,
   createLibraryHandler,
   extractBearerToken,
   getAllowedGoogleAudiences,
+  getLibraryStorageMode,
   isAllowedLibraryOrigin,
   legacyBlobNameForEmail,
 } from './library.js';
@@ -274,5 +278,127 @@ describe('library API authorization', () => {
     expect(res.statusCode).toBe(204);
     expect(res.headers['Access-Control-Allow-Origin']).toBe('https://localhost');
     expect(res.headers['Access-Control-Allow-Headers']).toMatch(/Authorization/);
+  });
+});
+
+describe('dual-store blob migration', () => {
+  const identity = { sub: 'sub-jane', email: 'jane@example.com', emailVerified: true };
+
+  it('treats a missing private token as unavailable when the old public store is still configured', () => {
+    expect(getLibraryStorageMode({ privateToken: 'priv', publicToken: 'pub' })).toBe('private');
+    expect(getLibraryStorageMode({ publicToken: 'pub' })).toBe('unavailable');
+    expect(getLibraryStorageMode({ storeId: 'store_abc' })).toBe('unavailable');
+    expect(getLibraryStorageMode({})).toBe('local');
+  });
+
+  it('reads the email-keyed blob from the public store and writes the sub-keyed blob only to the private store', async () => {
+    const legacyKey = legacyBlobNameForEmail(identity.email);
+    const newKey = blobNameForSub(identity.sub);
+    const publicStore = {
+      [legacyKey]: { libraryItems: [{ name: 'Aspirin' }], glassmorphismIntensity: 70 },
+    };
+    const privateStore = {};
+    const writePrivateRecord = vi.fn(async (key, value) => {
+      privateStore[key] = value;
+    });
+    const readLegacyRecord = vi.fn(async (key) => publicStore[key] ?? null);
+
+    const handler = createLibraryHandler({
+      verifyGoogleIdToken: async () => identity,
+      getStorageMode: () => 'private',
+      readPrivateRecord: async (key) => privateStore[key] ?? null,
+      writePrivateRecord,
+      readLegacyRecord,
+    });
+
+    const res = mockRes();
+    await handler(
+      mockReq({
+        method: 'GET',
+        headers: { authorization: 'Bearer valid' },
+      }),
+      res
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.libraryItems[0].name).toBe('Aspirin');
+    expect(readLegacyRecord).toHaveBeenCalledWith(legacyKey);
+    expect(writePrivateRecord).toHaveBeenCalledTimes(1);
+    expect(privateStore[newKey].libraryItems[0].name).toBe('Aspirin');
+    expect(privateStore[newKey].migratedFromEmail).toBe(identity.email);
+    expect(publicStore[newKey]).toBeUndefined();
+    expect(publicStore[legacyKey].libraryItems[0].name).toBe('Aspirin');
+  });
+
+  it('returns 503 and does not write to the public store when the private token is missing', async () => {
+    const publicStore = {};
+    const writePrivateRecord = vi.fn(async (key, value) => {
+      publicStore[key] = value;
+    });
+    const handler = createLibraryHandler({
+      verifyGoogleIdToken: async () => identity,
+      getStorageMode: () => 'unavailable',
+      readPrivateRecord: vi.fn(),
+      writePrivateRecord,
+      readLegacyRecord: vi.fn(),
+    });
+
+    const getRes = mockRes();
+    await handler(
+      mockReq({
+        method: 'GET',
+        headers: { authorization: 'Bearer valid' },
+      }),
+      getRes
+    );
+    expect(getRes.statusCode).toBe(503);
+    expect(getRes.body.message).toBe(PRIVATE_STORAGE_UNAVAILABLE_MESSAGE);
+    expect(writePrivateRecord).not.toHaveBeenCalled();
+
+    const postRes = mockRes();
+    await handler(
+      mockReq({
+        method: 'POST',
+        headers: { authorization: 'Bearer valid' },
+        body: { libraryItems: [{ name: 'should-not-persist' }] },
+      }),
+      postRes
+    );
+    expect(postRes.statusCode).toBe(503);
+    expect(postRes.body.message).toBe(PRIVATE_STORAGE_UNAVAILABLE_MESSAGE);
+    expect(writePrivateRecord).not.toHaveBeenCalled();
+    expect(Object.keys(publicStore)).toEqual([]);
+  });
+
+  it('fails closed with 503 from env when only the old public token is set', async () => {
+    const previousPrivate = process.env[PRIVATE_BLOB_TOKEN_ENV];
+    const previousPublic = process.env[PUBLIC_BLOB_TOKEN_ENV];
+    delete process.env[PRIVATE_BLOB_TOKEN_ENV];
+    process.env[PUBLIC_BLOB_TOKEN_ENV] = 'vercel_blob_rw_public_old';
+
+    try {
+      const writeUserRecord = vi.fn();
+      const handler = createLibraryHandler({
+        verifyGoogleIdToken: async () => identity,
+        writeUserRecord,
+      });
+      const res = mockRes();
+      await handler(
+        mockReq({
+          method: 'POST',
+          headers: { authorization: 'Bearer valid' },
+          body: { libraryItems: [{ name: 'nope' }] },
+        }),
+        res
+      );
+      expect(res.statusCode).toBe(503);
+      expect(res.body.status).toBe('error');
+      expect(writeUserRecord).not.toHaveBeenCalled();
+    } finally {
+      if (previousPrivate === undefined) delete process.env[PRIVATE_BLOB_TOKEN_ENV];
+      else process.env[PRIVATE_BLOB_TOKEN_ENV] = previousPrivate;
+      if (previousPublic === undefined) delete process.env[PUBLIC_BLOB_TOKEN_ENV];
+      else process.env[PUBLIC_BLOB_TOKEN_ENV] = previousPublic;
+    }
   });
 });
