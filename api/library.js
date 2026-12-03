@@ -4,10 +4,17 @@ import path from 'path';
 import { OAuth2Client } from 'google-auth-library';
 
 const DB_PATH = path.join(process.cwd(), 'api', 'library_db.json');
-const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN;
 
 export const DEFAULT_GOOGLE_WEB_CLIENT_ID =
   '410691676577-k3e48h90p08r87u9ecgfhdrr6s3ml76h.apps.googleusercontent.com';
+
+/** New private Blob store. All sub-keyed library records are read/written here. */
+export const PRIVATE_BLOB_TOKEN_ENV = 'BLOB_PRIVATE_READ_WRITE_TOKEN';
+/** Old public Blob store. Used only to read legacy email-keyed blobs during migration. */
+export const PUBLIC_BLOB_TOKEN_ENV = 'BLOB_READ_WRITE_TOKEN';
+
+export const PRIVATE_STORAGE_UNAVAILABLE_MESSAGE =
+  'Private library storage is not configured';
 
 const WINDOWS_APP_ORIGIN = 'https://app.aura.redplanetapps.example';
 
@@ -20,8 +27,14 @@ const EXACT_ALLOWED_ORIGINS = new Set([
   WINDOWS_APP_ORIGIN,
 ]);
 
-function isBlobConfigured() {
-  return !!(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+export function getLibraryStorageMode({
+  privateToken = process.env[PRIVATE_BLOB_TOKEN_ENV],
+  publicToken = process.env[PUBLIC_BLOB_TOKEN_ENV],
+  storeId = process.env.BLOB_STORE_ID,
+} = {}) {
+  if (privateToken) return 'private';
+  if (publicToken || storeId) return 'unavailable';
+  return 'local';
 }
 
 export function getAllowedGoogleAudiences({
@@ -94,63 +107,65 @@ export function legacyBlobNameForEmail(email) {
   return `aura_user_${String(email).replace(/[^a-zA-Z0-9_.-]/g, '_')}.json`;
 }
 
-function blobAuthOptions() {
-  return BLOB_TOKEN ? { token: BLOB_TOKEN } : {};
+function privateStoreError(message = PRIVATE_STORAGE_UNAVAILABLE_MESSAGE) {
+  const error = new Error(message);
+  error.statusCode = 503;
+  error.code = 'PRIVATE_BLOB_UNAVAILABLE';
+  return error;
 }
 
-async function readBlobByPathname(filename) {
-  const auth = blobAuthOptions();
-
-  try {
-    const result = await get(filename, { access: 'private', ...auth });
-    if (result && result.statusCode && result.statusCode !== 200) {
-      // fall through to public/legacy
-    } else if (result?.stream) {
-      const text = await new Response(result.stream).text();
-      if (text) return JSON.parse(text);
-    }
-  } catch {
-    // Store may be public-only, or the object may not exist yet.
+async function parseBlobStream(result) {
+  if (!result) return null;
+  if (result.statusCode && result.statusCode !== 200) return null;
+  if (result.stream) {
+    const text = await new Response(result.stream).text();
+    return text ? JSON.parse(text) : null;
   }
-
-  try {
-    const { blobs } = await list({ prefix: filename, ...auth });
-    const exactBlob = blobs?.find((b) => b.pathname === filename);
-    if (exactBlob?.url) {
-      const response = await fetch(exactBlob.url);
-      if (response.ok) {
-        return await response.json();
-      }
-    }
-  } catch (err) {
-    console.error('Error reading from Vercel Blob:', err);
-    throw err;
-  }
-
   return null;
 }
 
-async function writeBlobByPathname(filename, data) {
-  const payload = JSON.stringify(data);
-  const baseOptions = {
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    ...blobAuthOptions(),
-  };
-
+async function readPrivateBlob(filename) {
+  const token = process.env[PRIVATE_BLOB_TOKEN_ENV];
+  if (!token) throw privateStoreError();
   try {
-    await put(filename, payload, { ...baseOptions, access: 'private' });
-    return;
-  } catch (privateErr) {
-    // Public Blob stores reject access: 'private'. Keep the pathname keyed by
-    // Google `sub` (unguessable compared to email) and never return the URL.
-    try {
-      await put(filename, payload, { ...baseOptions, access: 'public' });
-      return;
-    } catch (publicErr) {
-      console.error('Error writing to Vercel Blob:', privateErr, publicErr);
-      throw publicErr;
-    }
+    const result = await get(filename, { access: 'private', token });
+    return await parseBlobStream(result);
+  } catch (err) {
+    if (err?.statusCode === 404 || err?.name === 'BlobNotFoundError') return null;
+    console.error('Error reading from private Vercel Blob:', err);
+    throw privateStoreError('Private library storage is unavailable');
+  }
+}
+
+async function writePrivateBlob(filename, data) {
+  const token = process.env[PRIVATE_BLOB_TOKEN_ENV];
+  if (!token) throw privateStoreError();
+  try {
+    await put(filename, JSON.stringify(data), {
+      access: 'private',
+      token,
+      addRandomSuffix: false,
+      allowOverwrite: true,
+    });
+  } catch (err) {
+    console.error('Error writing to private Vercel Blob:', err);
+    throw privateStoreError('Private library storage is unavailable');
+  }
+}
+
+async function readPublicLegacyBlob(filename) {
+  const token = process.env[PUBLIC_BLOB_TOKEN_ENV];
+  if (!token) return null;
+  try {
+    const { blobs } = await list({ prefix: filename, token });
+    const exactBlob = blobs?.find((b) => b.pathname === filename);
+    if (!exactBlob?.url) return null;
+    const response = await fetch(exactBlob.url);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (err) {
+    console.error('Error reading legacy blob from public store:', err);
+    return null;
   }
 }
 
@@ -176,19 +191,27 @@ async function writeLocalDb(key, data) {
   await fs.writeFile(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
 }
 
-export async function defaultReadUserRecord(key) {
-  if (isBlobConfigured()) {
-    return readBlobByPathname(key);
-  }
-  return readLocalDb(key);
+export async function defaultReadPrivateRecord(key) {
+  const mode = getLibraryStorageMode();
+  if (mode === 'unavailable') throw privateStoreError();
+  if (mode === 'local') return readLocalDb(key);
+  return readPrivateBlob(key);
 }
 
-export async function defaultWriteUserRecord(key, data) {
-  if (isBlobConfigured()) {
-    await writeBlobByPathname(key, data);
+export async function defaultWritePrivateRecord(key, data) {
+  const mode = getLibraryStorageMode();
+  if (mode === 'unavailable') throw privateStoreError();
+  if (mode === 'local') {
+    await writeLocalDb(key, data);
     return;
   }
-  await writeLocalDb(key, data);
+  await writePrivateBlob(key, data);
+}
+
+export async function defaultReadLegacyRecord(key) {
+  const mode = getLibraryStorageMode();
+  if (mode === 'local') return readLocalDb(key);
+  return readPublicLegacyBlob(key);
 }
 
 export async function defaultVerifyGoogleIdToken(idToken, audiences = getAllowedGoogleAudiences()) {
@@ -214,11 +237,23 @@ function unauthorized(res, message = 'Unauthorized') {
   return res.status(401).json({ status: 'error', message });
 }
 
+function serviceUnavailable(res, message = PRIVATE_STORAGE_UNAVAILABLE_MESSAGE) {
+  return res.status(503).json({ status: 'error', message });
+}
+
 export function createLibraryHandler({
   verifyGoogleIdToken = defaultVerifyGoogleIdToken,
-  readUserRecord = defaultReadUserRecord,
-  writeUserRecord = defaultWriteUserRecord,
+  getStorageMode = getLibraryStorageMode,
+  readPrivateRecord,
+  writePrivateRecord,
+  readLegacyRecord,
+  readUserRecord,
+  writeUserRecord,
 } = {}) {
+  const readPrivate = readPrivateRecord || readUserRecord || defaultReadPrivateRecord;
+  const writePrivate = writePrivateRecord || writeUserRecord || defaultWritePrivateRecord;
+  const readLegacy = readLegacyRecord || readUserRecord || defaultReadLegacyRecord;
+
   return async function handler(req, res) {
     applyLibraryCors(req, res);
 
@@ -244,22 +279,27 @@ export function createLibraryHandler({
         return unauthorized(res, 'Invalid token');
       }
 
+      const mode = getStorageMode();
+      if (mode === 'unavailable') {
+        return serviceUnavailable(res);
+      }
+
       const recordKey = blobNameForSub(identity.sub);
 
       const readWithMigration = async () => {
-        const existing = await readUserRecord(recordKey);
+        const existing = await readPrivate(recordKey);
         if (existing) return existing;
 
         if (identity.email) {
           const legacyKey = legacyBlobNameForEmail(identity.email);
-          const legacy = await readUserRecord(legacyKey);
+          const legacy = await readLegacy(legacyKey);
           if (legacy) {
             const migrated = {
               ...legacy,
               migratedFromEmail: identity.email,
               migratedAt: new Date().toISOString(),
             };
-            await writeUserRecord(recordKey, migrated);
+            await writePrivate(recordKey, migrated);
             return migrated;
           }
         }
@@ -285,7 +325,7 @@ export function createLibraryHandler({
           notifications: body.notifications || [],
           updatedAt: new Date().toISOString(),
         };
-        await writeUserRecord(recordKey, userData);
+        await writePrivate(recordKey, userData);
         return res.status(200).json({
           status: 'success',
           message: 'User settings saved successfully',
@@ -294,6 +334,9 @@ export function createLibraryHandler({
 
       return res.status(405).json({ status: 'error', message: 'Method Not Allowed' });
     } catch (error) {
+      if (error.statusCode === 503 || error.code === 'PRIVATE_BLOB_UNAVAILABLE') {
+        return serviceUnavailable(res, error.message || PRIVATE_STORAGE_UNAVAILABLE_MESSAGE);
+      }
       console.error('Error in library API handler:', error);
       return res.status(500).json({ status: 'error', message: 'Internal Server Error' });
     }
