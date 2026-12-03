@@ -10,9 +10,9 @@
 #>
 param(
   [string]$IdentityName = "RedPlanetApps.AURABiomedical3DProteins",
-  [string]$Publisher = "CN=00000000-0000-0000-0000-000000000000",
+  [string]$Publisher = "CN=A6370C4E-5BF5-4BA7-8A3B-843F8852CBDC",
   [string]$PublisherDisplayName = "Red Planet Apps",
-  [string]$Version = "1.2.2.0",
+  [string]$Version = "1.2.3.0",
   [string]$TestCertThumbprint = "",
   [string]$Dotnet = "dotnet",
   [string]$SdkBin = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64"

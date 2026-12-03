@@ -11,7 +11,8 @@ desktop-only, x64.
 - Needs: Node 20+, .NET SDK 8 (builds the net48 host), Windows SDK 10.0.26100 (makeappx,
   makepri, signtool). WebView2 Runtime (Evergreen) is part of Windows 11 and current Windows 10.
 - Identity values (`-IdentityName`, `-Publisher`, `-PublisherDisplayName`) come from
-  Partner Center > the app > Product identity. Leave the Store upload unsigned.
+  Partner Center > the app > Product identity (defaults in `build-windows.ps1` are the reserved
+  Store identity: `RedPlanetApps.AURABiomedical3DProteins`, publisher `CN=A6370C4E-5BF5-4BA7-8A3B-843F8852CBDC`). Leave the Store upload unsigned.
 - Relative `/api/*` calls are sent to `https://www.aurabiomedical.com/api/*` by the shell.
 - Google Identity Services does not run inside the Windows app (Google does not support
   sign-in inside embedded web views). The Windows build hides the Google button and keeps
