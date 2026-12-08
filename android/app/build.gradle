@@ -44,7 +44,7 @@ android {
     }
     buildTypes {
         release {
-            if (hasReleaseKeystore) {
+            if (hasReleaseKeystore && !project.hasProperty('unsignedRelease')) {   // tools/release-android.sh builds unsigned, then tools/sign-aab.py signs
                 signingConfig signingConfigs.release
             }
             minifyEnabled false
