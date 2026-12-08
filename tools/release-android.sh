@@ -17,7 +17,7 @@ log "cap sync android"
 rm -rf android/app/src/main/assets/public
 npx cap sync android > "$OUT/android/cap-sync.log" 2>&1
 log "gradle bundleRelease (unsigned)"
-( cd android && ./gradlew --no-daemon :app:bundleRelease ${ANDROID_UNSIGNED_ARGS:-} ) > "$OUT/android/gradle.log" 2>&1 || { tail -40 "$OUT/android/gradle.log"; exit 1; }
+( cd android && sh ./gradlew --no-daemon :app:bundleRelease ${ANDROID_UNSIGNED_ARGS:-} ) > "$OUT/android/gradle.log" 2>&1 || { tail -40 "$OUT/android/gradle.log"; exit 1; }
 AAB=android/app/build/outputs/bundle/release/app-release.aab
 UNSIGNED="$OUT/android/${APP_SLUG}-${VERSION_NAME}-vc${VERSION_CODE}-${COMMIT}-UNSIGNED.aab"
 cp "$AAB" "$UNSIGNED"
