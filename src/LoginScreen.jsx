@@ -1,4 +1,5 @@
-import { FlaskConical, Loader2 } from 'lucide-react';
+import { FlaskConical, Loader2, WifiOff, RefreshCw } from 'lucide-react';
+import LoginProteinBackdrop from './components/LoginProteinBackdrop';
 
 function GoogleMark() {
   return (
@@ -16,6 +17,8 @@ export default function LoginScreen({
   localBusy = false,
   googleAuthError = null,
   showHiddenGsiButton = false,
+  offline = false,
+  onRetryConnection,
   onGoogleSignIn,
   onGuestContinue,
   onEmailSignIn,
@@ -24,6 +27,7 @@ export default function LoginScreen({
   if (localBusy) {
     return (
       <div className="login-container">
+        <LoginProteinBackdrop />
         <div className="login-card glass-card animate-fade-in">
           <div className="login-header">
             <div className="logo-wrapper" style={{ display: 'inline-flex', alignItems: 'center', gap: '12px', marginBottom: '24px' }}>
@@ -31,7 +35,7 @@ export default function LoginScreen({
               <span className="logo-text">AURA</span>
             </div>
             <h2>Biomedical Intelligence Engine</h2>
-            <p className="subtitle">Secure Google Account Authentication</p>
+            <p className="subtitle">Preparing your workspace</p>
           </div>
           <div className="login-loading" data-testid="local-login-loading">
             <Loader2 className="animate-spin accent-spinner" size={40} />
@@ -44,6 +48,7 @@ export default function LoginScreen({
 
   return (
     <div className="login-container">
+      <LoginProteinBackdrop />
       <div className="login-card glass-card animate-fade-in">
         <div className="login-header">
           <div className="logo-wrapper" style={{ display: 'inline-flex', alignItems: 'center', gap: '12px', marginBottom: '24px' }}>
@@ -55,8 +60,27 @@ export default function LoginScreen({
         </div>
 
         <div className="login-content" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {offline && (
+            <div className="offline-notice-banner" role="status" data-testid="offline-login-banner">
+              <div className="offline-notice-text">
+                <WifiOff size={16} />
+                <span>You appear to be offline. You can retry the connection or continue as Guest with your on-device library.</span>
+              </div>
+              {onRetryConnection && (
+                <button
+                  type="button"
+                  className="offline-retry-btn"
+                  onClick={onRetryConnection}
+                >
+                  <RefreshCw size={14} />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <p className="login-instruction" style={{ marginBottom: '0', textAlign: 'center', width: '100%' }}>
-            Two ways to start — Google is optional. Guest works offline and never depends on Google.
+            Two ways to start. Google is optional. Guest works offline and never depends on Google.
           </p>
 
           <div className="login-primary-actions" data-testid="login-primary-actions">
@@ -78,7 +102,7 @@ export default function LoginScreen({
                 aria-busy={googleBusy}
               >
                 {googleBusy ? <Loader2 className="animate-spin" size={18} /> : <GoogleMark />}
-                <span>{googleBusy ? 'Signing in…' : 'Sign in with Google'}</span>
+                <span>{googleBusy ? 'Signing in...' : 'Sign in with Google'}</span>
               </button>
             </div>
 
@@ -120,27 +144,24 @@ export default function LoginScreen({
             <span>or enter your email (this device only)</span>
           </div>
 
-          <form onSubmit={onEmailSignIn} className="custom-login-form" style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'center' }}>
+          <form onSubmit={onEmailSignIn} className="custom-login-form">
             <input
               type="email"
               placeholder="name@organization.com"
               required
               className="custom-login-input glass-card"
               data-testid="email-login-input"
-              style={{ width: '100%', maxWidth: '420px', padding: '12px 16px', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(0,0,0,0.2)', color: '#fff' }}
             />
             <button
               type="submit"
               className="custom-sign-in-btn"
               data-testid="email-login-submit"
-              style={{ width: '100%', maxWidth: '420px', padding: '12px', borderRadius: '12px', background: 'linear-gradient(135deg, var(--accent-primary), #6366f1)', border: 'none', color: '#fff', fontWeight: '600', cursor: 'pointer' }}
             >
               <span>Sign In with Email</span>
             </button>
             <p
               className="login-device-only-hint"
               data-testid="email-device-only-hint"
-              style={{ margin: 0, maxWidth: '420px', textAlign: 'center', fontSize: '12px', color: 'var(--text-muted)' }}
             >
               Email sign-in is not verified. Your library stays on this device and is never synced to the cloud.
             </p>

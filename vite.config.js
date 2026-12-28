@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import url from 'url'
@@ -69,6 +70,49 @@ const apiMiddleware = async (req, res, next) => {
   next();
 };
 
+function collectDistFiles(rootDir, currentDir = rootDir) {
+  const results = [];
+  if (!fs.existsSync(currentDir)) return results;
+  for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+    const fullPath = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectDistFiles(rootDir, fullPath));
+    } else if (entry.isFile()) {
+      const rel = '/' + path.relative(rootDir, fullPath).split(path.sep).join('/');
+      if (rel === '/sw.js' || rel.endsWith('.map')) continue;
+      results.push(rel);
+    }
+  }
+  return results;
+}
+
+const swPrecacheManifestPlugin = {
+  name: 'sw-precache-manifest',
+  closeBundle() {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    const swPath = path.join(distDir, 'sw.js');
+    if (!fs.existsSync(swPath)) return;
+
+    const files = Array.from(new Set(['/', ...collectDistFiles(distDir)])).sort();
+    const manifestHash = crypto
+      .createHash('sha256')
+      .update(files.join('\n'))
+      .digest('hex')
+      .slice(0, 10);
+
+    let swSource = fs.readFileSync(swPath, 'utf8');
+    swSource = swSource.replace(
+      "const CACHE_NAME = 'aura-shell-v2';",
+      `const CACHE_NAME = 'aura-shell-v2-${manifestHash}';`
+    );
+    swSource = swSource.replace(
+      '/*__PRECACHE_MANIFEST__*/[]',
+      JSON.stringify(files)
+    );
+    fs.writeFileSync(swPath, swSource, 'utf8');
+  },
+};
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -81,8 +125,7 @@ export default defineConfig({
       configurePreviewServer(server) {
         server.middlewares.use(apiMiddleware);
       }
-    }
+    },
+    swPrecacheManifestPlugin,
   ],
 })
-
-

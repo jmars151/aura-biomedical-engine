@@ -23,7 +23,7 @@ export const GOOGLE_ERROR_MESSAGES = {
   [GOOGLE_ERROR_CODES.CANCELLED]:
     'Google sign-in was cancelled. You can try again, or continue as Guest without an account.',
   [GOOGLE_ERROR_CODES.NETWORK]:
-    'No internet connection. Check your network and retry Google sign-in, or continue as Guest — Guest works offline.',
+    'No internet connection. Check your network and retry Google sign-in, or continue as Guest. Guest works offline.',
   [GOOGLE_ERROR_CODES.PLAY_SERVICES]:
     'Google Play services is missing or needs an update. Update Play services and retry, or continue as Guest.',
   [GOOGLE_ERROR_CODES.PLUGIN_INIT]:
@@ -41,7 +41,7 @@ export const GOOGLE_ERROR_MESSAGES = {
 };
 
 // Standard Sign in with Google / account-picker UI. Do not use bottom-sheet
-// GetGoogleIdOption with filterByAuthorizedAccounts or autoSelect — those can
+// GetGoogleIdOption with filterByAuthorizedAccounts or autoSelect - those can
 // throw NoCredentialException before any picker appears.
 export const NATIVE_GOOGLE_LOGIN_OPTIONS = {
   style: 'standard',
@@ -169,7 +169,7 @@ export function formatGoogleAuthErrorDetails(error) {
       return String(error);
     }
   }
-  return parts.join(' — ');
+  return parts.join(' - ');
 }
 
 export function classifyGoogleAuthError(error) {

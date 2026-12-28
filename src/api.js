@@ -1,17 +1,250 @@
 /**
  * Project AURA - Unified API Bridge
- * Integrates multiple biomedical data sources.
+ * Integrates multiple biomedical data sources without fabricating fallback data.
  */
+
+import { isProteinTypeOrId, isTrialTypeOrId, normalizeEntityType } from './lib/routing';
 
 const CHEMBL_BASE = 'https://www.ebi.ac.uk/chembl/api/data';
 const UNIPROT_BASE = 'https://rest.uniprot.org/uniprotkb';
 const CLINICAL_TRIALS_BASE = 'https://clinicaltrials.gov/api/v2/studies';
 
+const PRESERVED_ACRONYMS = new Set([
+  'DNA', 'RNA', 'ATP', 'ADP', 'AMP', 'GTP', 'GDP', 'HIV', 'HCV', 'HBV',
+  'EGFR', 'HER2', 'VEGF', 'TNF', 'IL', 'NSAID', 'PEG', 'COX', 'CYP',
+  'II', 'III', 'IV', 'VI', 'VII', 'VIII', 'IX', 'XI', 'XII', 'HCL',
+]);
+
+export function sanitizeCopyDashes(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(/[\u2014\u2013]/g, '-').replace(/\s+/g, ' ').trim();
+}
+
+export function formatHumanReadableDrugName(rawName) {
+  const clean = sanitizeCopyDashes(rawName || '');
+  if (!clean) return '';
+  if (/^CHEMBL\d+$/i.test(clean)) return clean.toUpperCase();
+
+  // Only normalize strings that are all-uppercase (like ChEMBL pref_name "ASPIRIN" or "INSULIN HUMAN")
+  const hasLetters = /[A-Z]/i.test(clean);
+  const isAllCaps = hasLetters && clean === clean.toUpperCase();
+  if (!isAllCaps) return clean;
+
+  return clean
+    .split(/\s+/)
+    .map((word, idx) => {
+      const upper = word.replace(/[^A-Z0-9]/g, '');
+      if (PRESERVED_ACRONYMS.has(upper)) return word;
+      if (/^[0-9-]+$/.test(word)) return word;
+      const lower = word.toLowerCase();
+      if (idx === 0) {
+        return lower.replace(/[a-z]/, (c) => c.toUpperCase());
+      }
+      return lower;
+    })
+    .join(' ');
+}
+
+export function parseMaxPhase(rawMaxPhase) {
+  if (rawMaxPhase === null || rawMaxPhase === undefined || rawMaxPhase === '') return null;
+  const num = Number(rawMaxPhase);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function formatClinicalPhaseLabel(parsedPhase) {
+  if (parsedPhase === null || parsedPhase === undefined || !Number.isFinite(parsedPhase)) return null;
+  const rounded = Math.round(parsedPhase);
+  const labels = {
+    0: 'Preclinical',
+    1: 'Phase I',
+    2: 'Phase II',
+    3: 'Phase III',
+    4: 'Approved (Phase IV)',
+  };
+  if (Math.abs(parsedPhase - rounded) < 0.01 && labels[rounded]) {
+    return labels[rounded];
+  }
+  return `Phase ${Number.isInteger(parsedPhase) ? parsedPhase : parsedPhase.toFixed(1)}`;
+}
+
+/**
+ * Format UniProt function text cleanly without truncating PubMed IDs mid-token.
+ * Compacts long PubMed citation lists into "(PubMed:ID1, PubMed:ID2, and N more)"
+ * and trims at sentence or safe non-citation boundaries.
+ */
+export function formatUniProtFunctionSummary(rawFunc, maxLength = 320) {
+  const cleaned = sanitizeCopyDashes(rawFunc || '');
+  if (!cleaned) return '';
+
+  // Compact parenthetical PubMed citation lists to show full IDs + "and N more"
+  const compacted = cleaned.replace(/\(([^()]*PubMed:\d+[^()]*)\)/g, (fullMatch, inner) => {
+    const parts = inner.split(',').map((p) => p.trim()).filter(Boolean);
+    const pubmeds = [];
+    const others = [];
+    for (const part of parts) {
+      if (/^PubMed:\d+$/i.test(part)) {
+        pubmeds.push(part);
+      } else {
+        others.push(part);
+      }
+    }
+    if (pubmeds.length === 0) return fullMatch;
+    const shown = pubmeds.slice(0, 2);
+    const remaining = pubmeds.length - shown.length;
+    const segments = [...shown];
+    if (remaining > 0) {
+      segments.push(`and ${remaining} more`);
+    }
+    if (others.length > 0) {
+      segments.push(...others);
+    }
+    return `(${segments.join(', ')})`;
+  });
+
+  if (compacted.length <= maxLength) {
+    return compacted;
+  }
+
+  // Split into complete sentences while respecting parenthetical citations ending with ")."
+  const sentences = compacted.match(/[^.!?]+(?:\([^)]*\))?[.!?]+(?=\s|$)|[^.!?]+$/g) || [compacted];
+  const firstSentence = sentences[0].trim();
+
+  // Keep complete first sentence if reasonably concise (avoids cutting citations at end of sentence 1)
+  if (firstSentence.length <= maxLength + 90) {
+    let acc = firstSentence;
+    for (let i = 1; i < sentences.length; i++) {
+      const candidate = `${acc} ${sentences[i].trim()}`;
+      if (candidate.length <= maxLength) {
+        acc = candidate;
+      } else {
+        break;
+      }
+    }
+    return acc;
+  }
+
+  // Fallback for an unusually long single sentence: never cut inside a (...) group or mid-token
+  let slice = compacted.slice(0, maxLength);
+  const openParen = slice.lastIndexOf('(');
+  const closeParen = slice.lastIndexOf(')');
+  if (openParen > closeParen) {
+    // Cut landed inside a parenthetical (e.g. "(PubMed:...") - step back before the "("
+    slice = slice.slice(0, openParen).trim();
+  } else {
+    // Trim back to the last clean word boundary
+    const lastSpace = slice.lastIndexOf(' ');
+    if (lastSpace > 40) {
+      slice = slice.slice(0, lastSpace).trim();
+    }
+  }
+  slice = slice.replace(/[,;:\s]+$/, '');
+  return slice.endsWith('.') ? slice : `${slice}.`;
+}
+
+function trimToSentence(text, maxLength = 260) {
+  const clean = sanitizeCopyDashes(text || '');
+  if (!clean) return '';
+  if (clean.length <= maxLength) return clean;
+  const sentences = clean.match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/g) || [clean];
+  if (sentences[0].trim().length <= maxLength + 40) {
+    let acc = sentences[0].trim();
+    for (let i = 1; i < sentences.length; i++) {
+      const next = `${acc} ${sentences[i].trim()}`;
+      if (next.length <= maxLength) {
+        acc = next;
+      } else {
+        break;
+      }
+    }
+    return acc;
+  }
+  let cut = clean.slice(0, maxLength);
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace > 40) cut = cut.slice(0, lastSpace);
+  cut = cut.replace(/[,;:\s]+$/, '');
+  return `${cut}.`;
+}
+
+export function buildDrugSummarySentence({
+  moleculeType = null,
+  clinicalPhase = null,
+  maxPhase = null,
+  firstApproval = null,
+  routes = [],
+  mechanismOfAction = null,
+  pubchemDescription = null,
+}) {
+  const parts = [];
+  const lowerType = moleculeType ? moleculeType.toLowerCase() : 'compound';
+  const isApproved = maxPhase === 4 || (typeof clinicalPhase === 'string' && clinicalPhase.toLowerCase().includes('approved'));
+
+  const qualifiers = [];
+  if (firstApproval) qualifiers.push(`first approved ${firstApproval}`);
+  if (Array.isArray(routes) && routes.length > 0) qualifiers.push(routes.join(', '));
+
+  if (isApproved) {
+    parts.push(
+      `Approved ${lowerType}${qualifiers.length > 0 ? ` (${qualifiers.join(', ')})` : ''}.`
+    );
+  } else if (clinicalPhase) {
+    parts.push(
+      `${moleculeType || 'Compound'} at ${clinicalPhase} in ChEMBL${qualifiers.length > 0 ? ` (${qualifiers.join(', ')})` : ''}.`
+    );
+  } else if (moleculeType) {
+    parts.push(
+      `${moleculeType} recorded in ChEMBL${qualifiers.length > 0 ? ` (${qualifiers.join(', ')})` : ''}.`
+    );
+  }
+
+  if (mechanismOfAction && mechanismOfAction !== 'N/A') {
+    const cleanMoa = sanitizeCopyDashes(mechanismOfAction).replace(/\.$/, '');
+    parts.push(`Mechanism of action: ${cleanMoa}.`);
+  }
+
+  if (pubchemDescription) {
+    const cleanDesc = trimToSentence(pubchemDescription, 240);
+    if (cleanDesc) parts.push(cleanDesc);
+  }
+
+  return parts.join(' ').trim();
+}
+
+export const fetchPubChemDescription = async (compoundName) => {
+  if (!compoundName) return null;
+  const cleanName = String(compoundName).trim();
+  if (!cleanName || /^CHEMBL\d+$/i.test(cleanName)) return null;
+
+  try {
+    const url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(cleanName)}/description/JSON`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const entries = (data?.InformationList?.Information || []).filter(
+      (item) => typeof item?.Description === 'string' && item.Description.trim().length > 20
+    );
+    if (entries.length === 0) return null;
+
+    const preferredSources = ['ChEBI', 'NCI Thesaurus', 'NCIt', 'MeSH', 'DrugBank', 'FDA', 'Wikipedia'];
+    const best =
+      entries.find((e) =>
+        preferredSources.some((src) => String(e.DescriptionSourceName || '').toLowerCase().includes(src.toLowerCase()))
+      ) ||
+      entries.find((e) => !/oehha|prop\s*65|hazard/i.test(String(e.DescriptionSourceName || ''))) ||
+      entries[0];
+
+    return {
+      description: trimToSentence(best.Description, 260),
+      source: sanitizeCopyDashes(best.DescriptionSourceName || 'PubChem'),
+    };
+  } catch {
+    return null;
+  }
+};
+
 export const searchBiomedicalData = async (query) => {
   if (!query || query.length < 3) return { drugs: [], proteins: [], trials: [] };
 
   try {
-    // We run searches in parallel for maximum performance
     const [drugs, proteins, trials] = await Promise.all([
       searchDrugs(query),
       searchProteins(query),
@@ -28,38 +261,57 @@ export const searchBiomedicalData = async (query) => {
 async function searchDrugs(query) {
   try {
     const response = await fetch(`${CHEMBL_BASE}/molecule/search?q=${encodeURIComponent(query)}&format=json&limit=5`);
+    if (!response.ok) return [];
     const data = await response.json();
-    return (data.molecules || []).map(m => ({
-      id: m.molecule_chembl_id,
-      name: m.pref_name || m.molecule_synonyms?.[0]?.molecule_synonym || 'Unnamed Molecule',
-      type: 'Drug/Compound',
-      details: m.molecule_type
-    }));
+    return (data.molecules || []).map(m => {
+      const rawName = m.pref_name || m.molecule_synonyms?.[0]?.molecule_synonym || m.molecule_chembl_id || 'Unnamed Molecule';
+      const readableName = formatHumanReadableDrugName(rawName);
+      const molType = m.molecule_type || '';
+      const displayType = molType.toLowerCase() === 'small molecule' ? 'Small molecule' : 'Drug';
+      const parsedPhase = parseMaxPhase(m.max_phase);
+      const detailParts = [];
+      if (molType) detailParts.push(molType);
+      if (parsedPhase !== null) {
+        detailParts.push(parsedPhase === 4 ? 'Approved' : formatClinicalPhaseLabel(parsedPhase));
+      }
+      return {
+        id: m.molecule_chembl_id,
+        name: readableName,
+        type: displayType,
+        details: detailParts.length > 0 ? detailParts.join(' | ') : 'ChEMBL compound record'
+      };
+    });
   } catch { return []; }
 }
 
 async function searchProteins(query) {
   try {
     const response = await fetch(`${UNIPROT_BASE}/search?query=${encodeURIComponent(query)}&format=json&size=5`);
+    if (!response.ok) return [];
     const data = await response.json();
-    return (data.results || []).map(r => ({
-      id: r.primaryAccession,
-      name: r.genes?.[0]?.geneName?.value || 'Unknown Gene',
-      type: 'Protein',
-      details: r.proteinDescription?.recommendedName?.fullName?.value || ''
-    }));
+    return (data.results || []).map(r => {
+      const geneName = r.genes?.[0]?.geneName?.value;
+      const fullName = r.proteinDescription?.recommendedName?.fullName?.value || '';
+      return {
+        id: r.primaryAccession,
+        name: geneName || fullName || r.primaryAccession,
+        type: 'Protein',
+        details: fullName || (r.organism?.scientificName ? `UniProt protein (${r.organism.scientificName})` : '')
+      };
+    });
   } catch { return []; }
 }
 
 async function searchTrials(query) {
   try {
     const response = await fetch(`${CLINICAL_TRIALS_BASE}?query.term=${encodeURIComponent(query)}&pageSize=5`);
+    if (!response.ok) return [];
     const data = await response.json();
     return (data.studies || []).map(s => ({
       id: s.protocolSection?.identificationModule?.nctId || 'N/A',
       name: s.protocolSection?.identificationModule?.briefTitle || 'Untitled Study',
       type: 'Clinical Trial',
-      details: s.protocolSection?.statusModule?.overallStatus || 'Unknown'
+      details: s.protocolSection?.statusModule?.overallStatus || 'Status unavailable'
     }));
   } catch { return []; }
 }
@@ -67,6 +319,7 @@ async function searchTrials(query) {
 export const fetchRecentTrials = async (pageSize = 50) => {
   try {
     const response = await fetch(`${CLINICAL_TRIALS_BASE}?pageSize=${pageSize}&sort=LastUpdatePostDate:desc`);
+    if (!response.ok) return [];
     const data = await response.json();
     const studies = data.studies || [];
     return studies.map(s => ({
@@ -87,87 +340,80 @@ export const fetchRecentTrials = async (pageSize = 50) => {
 export const fetchLiveDatabaseStats = async () => {
   try {
     const [trialsRes, moleculesRes] = await Promise.all([
-      fetch(`${CLINICAL_TRIALS_BASE}?filter.overallStatus=RECRUITING&countTotal=true&pageSize=1`),
-      fetch(`${CHEMBL_BASE}/molecule.json?limit=1&format=json`)
+      fetch(`${CLINICAL_TRIALS_BASE}?filter.overallStatus=RECRUITING&countTotal=true&pageSize=1`).catch(() => null),
+      fetch(`${CHEMBL_BASE}/molecule.json?limit=1&format=json`).catch(() => null)
     ]);
-    
-    let trialsCount = 65239;
-    let moleculesCount = 2878135;
-    
-    if (trialsRes.ok) {
+
+    let trialsCount = null;
+    let moleculesCount = null;
+
+    if (trialsRes && trialsRes.ok) {
       const data = await trialsRes.json();
-      if (data.totalCount !== undefined) {
+      if (typeof data.totalCount === 'number') {
         trialsCount = data.totalCount;
       }
     }
-    
-    if (moleculesRes.ok) {
+
+    if (moleculesRes && moleculesRes.ok) {
       const data = await moleculesRes.json();
-      if (data.page_meta && data.page_meta.total_count !== undefined) {
+      if (data.page_meta && typeof data.page_meta.total_count === 'number') {
         moleculesCount = data.page_meta.total_count;
       }
     }
-    
+
     return {
       trials: trialsCount,
-      molecules: moleculesCount
+      molecules: moleculesCount,
+      live: trialsCount !== null || moleculesCount !== null
     };
   } catch (error) {
     console.error('Failed to fetch live database stats:', error);
     return {
-      trials: 65239,
-      molecules: 2878135
+      trials: null,
+      molecules: null,
+      live: false
     };
   }
 };
 
-
-// Helper for fallback deterministic metrics
+// Honest fallback metrics: never invent IC50, Ki, assays, enrollment, phase, or dates.
 export const getFallbackMetrics = (item) => {
-  if (!item) return { label1: 'IC50', value1: 'N/A', label2: 'Ki', value2: 'N/A', label3: 'Efficiency', value3: 'N/A' };
-  
-  const seedStr = item.id || item.name || '';
-  let hash = 0;
-  for (let i = 0; i < seedStr.length; i++) {
-    hash = seedStr.charCodeAt(i) + ((hash << 5) - hash);
+  if (!item) {
+    return {
+      label1: 'IC50', value1: 'N/A',
+      label2: 'Ki', value2: 'N/A',
+      label3: 'Efficiency', value3: 'N/A',
+      available: false
+    };
   }
-  hash = Math.abs(hash);
 
-  const isTrial = item.type === 'Clinical Trial' || item.type === 'Study' || (item.id && item.id.startsWith('NCT'));
-  const isProtein = item.type === 'Protein' || (item.id && /^[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}$/i.test(item.id));
+  const isTrial = isTrialTypeOrId(item.type, item.id);
+  const isProtein = isProteinTypeOrId(item.type, item.id);
 
   if (isTrial) {
-    const enroll = 20 + (hash % 4980);
-    const phases = ['Phase I', 'Phase II', 'Phase III', 'Phase IV'];
-    const phase = phases[hash % phases.length];
-    const year = 2026 + (hash % 5);
-    const months = ['Jan', 'Mar', 'Jun', 'Sep', 'Dec'];
-    const date = `${months[hash % months.length]} ${year}`;
     return {
-      label1: 'Enrollment', value1: `${enroll} patients`,
-      label2: 'Phase', value2: phase,
-      label3: 'Completion', value3: date
-    };
-  } else if (isProtein) {
-    const ic50 = 1.0 + (hash % 1190) / 10;
-    const ki = ic50 * (0.5 + (hash % 30) / 100);
-    const assays = 5 + (hash % 95);
-    return {
-      label1: 'Median IC50', value1: `${ic50.toFixed(1)} nM`,
-      label2: 'Median Ki', value2: `${ki.toFixed(1)} nM`,
-      label3: 'Assay Count', value3: `${assays} assays`
-    };
-  } else {
-    // Drug/Compound
-    const ic50 = 0.1 + (hash % 799) / 10;
-    const ki = ic50 * (0.3 + (hash % 50) / 100);
-    const eff = 0.65 + (hash % 30) / 100;
-    return {
-      label1: 'IC50', value1: `${ic50.toFixed(1)} nM`,
-      label2: 'Ki', value2: `${ki.toFixed(1)} nM`,
-      label3: 'Efficiency', value3: eff.toFixed(2)
+      label1: 'Enrollment', value1: 'N/A',
+      label2: 'Phase', value2: 'N/A',
+      label3: 'Completion', value3: 'N/A',
+      available: false
     };
   }
+
+  if (isProtein) {
+    return {
+      label1: 'Median IC50', value1: 'N/A',
+      label2: 'Median Ki', value2: 'N/A',
+      label3: 'Assay Count', value3: 'N/A',
+      available: false
+    };
+  }
+
+  return {
+    label1: 'IC50', value1: 'N/A',
+    label2: 'Ki', value2: 'N/A',
+    label3: 'Efficiency', value3: 'N/A',
+    available: false
+  };
 };
 
 // Fetch live metrics from registries
@@ -176,52 +422,54 @@ export const fetchLiveMetrics = async (item) => {
     return getFallbackMetrics(item);
   }
 
-  const isTrial = item.type === 'Clinical Trial' || item.type === 'Study' || item.id.startsWith('NCT');
-  const isProtein = item.type === 'Protein' || /^[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}$/i.test(item.id);
+  const isTrial = isTrialTypeOrId(item.type, item.id);
+  const isProtein = isProteinTypeOrId(item.type, item.id);
 
   try {
     if (isTrial) {
-      const response = await fetch(`https://clinicaltrials.gov/api/v2/studies/${item.id}`);
+      const response = await fetch(`${CLINICAL_TRIALS_BASE}/${encodeURIComponent(item.id)}`);
       if (!response.ok) throw new Error('Trial API failed');
       const data = await response.json();
-      
+
       const ps = data.protocolSection || {};
       const count = ps.designModule?.enrollmentInfo?.count ?? 'N/A';
       const countType = ps.designModule?.enrollmentInfo?.type ? ` (${ps.designModule.enrollmentInfo.type.toLowerCase()})` : '';
       const phases = ps.designModule?.phases || [];
       const phaseStr = phases.length > 0 ? phases.join('/') : 'N/A';
       const completion = ps.statusModule?.completionDateStruct?.date || ps.statusModule?.completionDateStruct?.year || 'N/A';
-      
+
       return {
         label1: 'Enrollment', value1: count !== 'N/A' ? `${count}${countType}` : 'N/A',
         label2: 'Phase', value2: phaseStr,
-        label3: 'Completion', value3: completion
+        label3: 'Completion', value3: completion,
+        available: count !== 'N/A' || phaseStr !== 'N/A' || completion !== 'N/A'
       };
     }
 
     if (isProtein) {
-      // 1. Resolve UniProt ID to ChEMBL Target ID
-      const targetRes = await fetch(`https://www.ebi.ac.uk/chembl/api/data/target.json?target_components.protein_param.accession=${item.id}&format=json`);
+      const targetRes = await fetch(`${CHEMBL_BASE}/target.json?target_components.protein_param.accession=${encodeURIComponent(item.id)}&format=json`);
       if (!targetRes.ok) throw new Error('Target component resolution failed');
       const targetData = await targetRes.json();
       const targets = targetData.targets || [];
-      if (targets.length === 0) throw new Error('No target component found in ChEMBL');
+      if (targets.length === 0) {
+        return getFallbackMetrics(item);
+      }
       const targetId = targets[0].target_chembl_id;
 
-      // 2. Fetch target activities
-      const actRes = await fetch(`https://www.ebi.ac.uk/chembl/api/data/activity.json?target_chembl_id=${targetId}&limit=100&format=json`);
+      const actRes = await fetch(`${CHEMBL_BASE}/activity.json?target_chembl_id=${encodeURIComponent(targetId)}&limit=100&format=json`);
       if (!actRes.ok) throw new Error('Target activities fetch failed');
       const actData = await actRes.json();
       const activities = actData.activities || [];
 
-      // Calculate medians
       const ic50s = activities
         .filter(a => a.standard_type === 'IC50' && a.standard_value && a.standard_units === 'nM')
         .map(a => parseFloat(a.standard_value))
+        .filter(v => !Number.isNaN(v))
         .sort((a, b) => a - b);
       const kis = activities
         .filter(a => a.standard_type === 'Ki' && a.standard_value && a.standard_units === 'nM')
         .map(a => parseFloat(a.standard_value))
+        .filter(v => !Number.isNaN(v))
         .sort((a, b) => a - b);
 
       const getMedian = (arr) => {
@@ -234,12 +482,13 @@ export const fetchLiveMetrics = async (item) => {
       return {
         label1: 'Median IC50', value1: getMedian(ic50s),
         label2: 'Median Ki', value2: getMedian(kis),
-        label3: 'Assay Count', value3: `${activities.length} assays`
+        label3: 'Assay Count', value3: activities.length > 0 ? `${activities.length} assays` : 'N/A',
+        available: activities.length > 0
       };
     }
 
-    // Drug/Compound: standard ChEMBL fetch
-    const actRes = await fetch(`https://www.ebi.ac.uk/chembl/api/data/activity.json?molecule_chembl_id=${item.id}&limit=50&format=json`);
+    // Drug / Small molecule
+    const actRes = await fetch(`${CHEMBL_BASE}/activity.json?molecule_chembl_id=${encodeURIComponent(item.id)}&limit=50&format=json`);
     if (!actRes.ok) throw new Error('Molecule activities fetch failed');
     const actData = await actRes.json();
     const activities = actData.activities || [];
@@ -252,26 +501,21 @@ export const fetchLiveMetrics = async (item) => {
     const kiVal = ki ? `${parseFloat(ki.standard_value).toFixed(1)} nM` : 'N/A';
     const effVal = efficiency ? parseFloat(efficiency.ligand_efficiency.le).toFixed(2) : 'N/A';
 
-    // If all are N/A, fall back to deterministic metrics
-    if (ic50Val === 'N/A' && kiVal === 'N/A' && effVal === 'N/A') {
-      return getFallbackMetrics(item);
-    }
-
     return {
       label1: 'IC50', value1: ic50Val,
       label2: 'Ki', value2: kiVal,
-      label3: 'Efficiency', value3: effVal
+      label3: 'Efficiency', value3: effVal,
+      available: ic50Val !== 'N/A' || kiVal !== 'N/A' || effVal !== 'N/A'
     };
-
   } catch (error) {
-    console.warn(`[fetchLiveMetrics] Failed to fetch live data for ${item.id}, falling back:`, error);
+    console.warn(`[fetchLiveMetrics] Failed to fetch live data for ${item.id}:`, error);
     return getFallbackMetrics(item);
   }
 };
 
-// fetchFDASafetyData - queries openFDA for adverse event reports, seriousness counts, and reactions
+// fetchFDASafetyData - queries openFDA for adverse event reports; never fabricates counts
 export const fetchFDASafetyData = async (drugName) => {
-  if (!drugName) return getFallbackSafetyData('Unknown');
+  if (!drugName) return null;
   const cleanName = drugName.trim().toUpperCase();
 
   try {
@@ -284,23 +528,22 @@ export const fetchFDASafetyData = async (drugName) => {
     };
 
     const [totalRes, deathRes, hospRes, reactionsRes, genderRes] = await Promise.all([
-      fetch(urls.total).then(r => r.ok ? r.json() : null),
-      fetch(urls.death).then(r => r.ok ? r.json() : null),
-      fetch(urls.hosp).then(r => r.ok ? r.json() : null),
-      fetch(urls.reactions).then(r => r.ok ? r.json() : null),
-      fetch(urls.gender).then(r => r.ok ? r.json() : null)
+      fetch(urls.total).then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch(urls.death).then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch(urls.hosp).then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch(urls.reactions).then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch(urls.gender).then(r => r.ok ? r.json() : null).catch(() => null)
     ]);
 
     const total = totalRes?.meta?.results?.total || 0;
     if (total === 0) {
-      return getFallbackSafetyData(drugName);
+      return null;
     }
 
     const death = deathRes?.meta?.results?.total || 0;
     const hosp = hospRes?.meta?.results?.total || 0;
     const reactions = reactionsRes?.results || [];
-    
-    // Map gender terms: 1 = Male, 2 = Female
+
     const genderResults = genderRes?.results || [];
     let maleCount = 0;
     let femaleCount = 0;
@@ -308,224 +551,125 @@ export const fetchFDASafetyData = async (drugName) => {
       if (g.term === 1) maleCount = g.count;
       if (g.term === 2) femaleCount = g.count;
     });
-    
-    const totalGender = maleCount + femaleCount || 1;
-    const malePct = Math.round((maleCount / totalGender) * 100);
-    const femalePct = 100 - malePct;
+
+    const totalGender = maleCount + femaleCount;
+    const gender = totalGender > 0
+      ? {
+          male: Math.round((maleCount / totalGender) * 100),
+          female: 100 - Math.round((maleCount / totalGender) * 100)
+        }
+      : null;
 
     return {
+      available: true,
       total,
       death,
       hospitalization: hosp,
       reactions: reactions.map(r => ({ term: r.term, count: r.count })),
-      gender: { male: malePct, female: femalePct }
+      gender
     };
   } catch (error) {
     console.warn(`[fetchFDASafetyData] Failed to fetch live openFDA safety data for ${drugName}:`, error);
-    return getFallbackSafetyData(drugName);
+    return null;
   }
 };
 
-const getFallbackSafetyData = (drugName) => {
-  // Generate deterministic mock event count based on name hash
-  let hash = 0;
-  for (let i = 0; i < drugName.length; i++) {
-    hash = drugName.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const total = 120 + (hash % 1800);
-  const death = Math.round(total * (0.01 + (hash % 4) / 100));
-  const hospitalization = Math.round(total * (0.12 + (hash % 10) / 100));
-  const malePct = 40 + (hash % 21);
-  const femalePct = 100 - malePct;
-
-  const defaultReactions = ['NAUSEA', 'FATIGUE', 'DIARRHOEA', 'HEADACHE', 'VOMITING', 'DIZZINESS', 'RASH'];
-  const reactions = [];
-  for (let i = 0; i < 5; i++) {
-    const term = defaultReactions[(hash + i) % defaultReactions.length];
-    const percentage = 40 - i * 6 - (hash % 5);
-    reactions.push({
-      term,
-      count: Math.round(total * (percentage / 100))
-    });
-  }
-
-  return {
-    total,
-    death,
-    hospitalization,
-    reactions,
-    gender: { male: malePct, female: femalePct }
-  };
-};
-
-// fetchPubChemData - pulls canonical chemical info for Lipinski card
+// fetchPubChemData - pulls canonical chemical info from PubChem; never fabricates descriptors
 export const fetchPubChemData = async (drugName) => {
-  if (!drugName) return getFallbackPubChemData('Unknown');
+  if (!drugName) return null;
   const cleanName = drugName.trim();
+  const isSmiles = cleanName.includes('=') || cleanName.includes('(') || (cleanName.length > 15 && !cleanName.includes(' '));
 
-  // If input is already a SMILES string, we bypass direct name resolution
-  const isSmiles = cleanName.includes('=') || cleanName.includes('(') || cleanName.length > 15 && !cleanName.includes(' ');
-  
   try {
-    let url;
-    if (isSmiles) {
-      url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/${encodeURIComponent(cleanName)}/property/MolecularWeight,XLogP,HBondDonorCount,HBondAcceptorCount,CanonicalSMILES,MolecularFormula/JSON`;
-    } else {
-      url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(cleanName)}/property/MolecularWeight,XLogP,HBondDonorCount,HBondAcceptorCount,CanonicalSMILES,MolecularFormula/JSON`;
-    }
+    const url = isSmiles
+      ? `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/${encodeURIComponent(cleanName)}/property/MolecularWeight,XLogP,HBondDonorCount,HBondAcceptorCount,CanonicalSMILES,MolecularFormula/JSON`
+      : `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(cleanName)}/property/MolecularWeight,XLogP,HBondDonorCount,HBondAcceptorCount,CanonicalSMILES,MolecularFormula/JSON`;
 
     const res = await fetch(url);
-    if (!res.ok) throw new Error('PubChem fetch failed');
+    if (!res.ok) return null;
     const data = await res.json();
     const props = data?.PropertyTable?.Properties?.[0];
-    if (!props) throw new Error('No properties returned from PubChem');
+    if (!props) return null;
 
     return {
-      weight: parseFloat(props.MolecularWeight) || 0,
+      weight: props.MolecularWeight !== undefined ? parseFloat(props.MolecularWeight) : null,
       logP: props.XLogP !== undefined ? parseFloat(props.XLogP) : null,
-      donors: parseInt(props.HBondDonorCount) || 0,
-      acceptors: parseInt(props.HBondAcceptorCount) || 0,
-      smiles: props.CanonicalSMILES || '',
+      donors: props.HBondDonorCount !== undefined ? parseInt(props.HBondDonorCount, 10) : null,
+      acceptors: props.HBondAcceptorCount !== undefined ? parseInt(props.HBondAcceptorCount, 10) : null,
+      smiles: props.CanonicalSMILES || (isSmiles ? cleanName : ''),
       formula: props.MolecularFormula || ''
     };
   } catch (error) {
     console.warn(`[fetchPubChemData] Failed to fetch PubChem data for ${drugName}:`, error);
-    return getFallbackPubChemData(drugName);
+    return null;
   }
 };
 
-const getFallbackPubChemData = (drugName) => {
-  let hash = 0;
-  for (let i = 0; i < drugName.length; i++) {
-    hash = drugName.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const weight = 180.0 + (hash % 380);
-  const logP = -1.5 + (hash % 70) / 10;
-  const donors = hash % 5;
-  const acceptors = 2 + (hash % 8);
-  const smiles = 'CC(=O)Oc1ccccc1C(=O)O'; // Default aspirin smiles
-  const formulaOptions = ['C9H8O4', 'C8H9NO2', 'C22H29FN3O9P', 'C17H21NO4', 'C20H25N3O', 'C16H19N3O5S'];
-  const formula = formulaOptions[hash % formulaOptions.length];
-
-  return {
-    weight,
-    logP,
-    donors,
-    acceptors,
-    smiles,
-    formula
-  };
-};
-
-// fetchReactomePathways - pulls pathway lists for proteins
+// fetchReactomePathways - pulls pathway lists for proteins; returns [] when unavailable
 export const fetchReactomePathways = async (uniprotId) => {
-  if (!uniprotId) return getFallbackPathways('Unknown');
+  if (!uniprotId) return [];
   const cleanId = uniprotId.trim();
 
   try {
-    const res = await fetch(`https://reactome.org/ContentService/data/pathways/low/entity/${cleanId}/allForm`);
-    if (!res.ok) throw new Error('Reactome fetch failed');
+    const res = await fetch(`https://reactome.org/ContentService/data/pathways/low/entity/${encodeURIComponent(cleanId)}/allForm`);
+    if (!res.ok) return [];
     const data = await res.json();
-    if (!Array.isArray(data) || data.length === 0) throw new Error('No pathways found');
+    if (!Array.isArray(data) || data.length === 0) return [];
 
-    return data.slice(0, 5).map(p => ({
+    return data.slice(0, 8).map(p => ({
       name: p.displayName || 'Unnamed Pathway',
       id: p.stId,
       url: `https://reactome.org/PathwayBrowser/#/${p.stId}`
     }));
   } catch (error) {
     console.warn(`[fetchReactomePathways] Failed to fetch Reactome pathways for ${uniprotId}:`, error);
-    return getFallbackPathways(uniprotId);
+    return [];
   }
 };
 
-const getFallbackPathways = (uniprotId) => {
-  let hash = 0;
-  for (let i = 0; i < uniprotId.length; i++) {
-    hash = uniprotId.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const mockPathways = [
-    { name: 'Apoptosis regulation pathways', id: 'R-HSA-109581', url: 'https://reactome.org/PathwayBrowser/#/R-HSA-109581' },
-    { name: 'Cellular response to external stimuli', id: 'R-HSA-8953897', url: 'https://reactome.org/PathwayBrowser/#/R-HSA-8953897' },
-    { name: 'PI3K/AKT Signaling cascades', id: 'R-HSA-1257604', url: 'https://reactome.org/PathwayBrowser/#/R-HSA-1257604' },
-    { name: 'DNA Double-Strand Break Repair mechanisms', id: 'R-HSA-5693538', url: 'https://reactome.org/PathwayBrowser/#/R-HSA-5693538' },
-    { name: 'Signal Transduction of Growth Factors', id: 'R-HSA-9006934', url: 'https://reactome.org/PathwayBrowser/#/R-HSA-9006934' }
-  ];
-
-  const pathways = [];
-  for (let i = 0; i < 3; i++) {
-    pathways.push(mockPathways[(hash + i) % mockPathways.length]);
-  }
-  return pathways;
-};
-
-// fetchEuropePMCPublications - searches Europe PMC for highly-cited research literature
-export const fetchEuropePMCPublications = async (query) => {
-  if (!query) return getFallbackPublications('Unknown');
+// fetchEuropePMCPublications - searches Europe PMC for real research literature; returns [] when unavailable
+export const fetchEuropePMCPublications = async (query, pageSize = 5) => {
+  if (!query) return [];
   const cleanQuery = query.trim();
 
   try {
-    const res = await fetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(cleanQuery)}&format=json&pageSize=5`);
-    if (!res.ok) throw new Error('Europe PMC API query failed');
+    const res = await fetch(
+      `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(cleanQuery)}&format=json&pageSize=${pageSize}`
+    );
+    if (!res.ok) return [];
     const data = await res.json();
     const results = data?.resultList?.result || [];
 
-    if (results.length === 0) {
-      return getFallbackPublications(cleanQuery);
-    }
-
     return results.map(r => ({
+      id: r.pmid ? `PMID: ${r.pmid}` : (r.id || 'Europe PMC'),
       title: r.title || 'Untitled Research Article',
-      authors: r.authorString || 'Unknown Authors',
-      journal: r.journalTitle || 'Preprint / Unknown Journal',
+      authors: r.authorString || 'Authors not listed',
+      journal: r.journalTitle || 'Journal not listed',
       year: r.pubYear || 'N/A',
-      citations: r.citationCount !== undefined ? parseInt(r.citationCount) : 0,
+      citations: r.citationCount !== undefined ? parseInt(r.citationCount, 10) : 0,
       url: r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/MED/${r.id}`
     }));
   } catch (error) {
-    console.warn(`[fetchEuropePMCPublications] Failed to fetch live literature, using fallback:`, error);
-    return getFallbackPublications(cleanQuery);
+    console.warn(`[fetchEuropePMCPublications] Failed to fetch live literature:`, error);
+    return [];
   }
 };
 
-const getFallbackPublications = (query) => {
-  let hash = 0;
-  for (let i = 0; i < query.length; i++) {
-    hash = query.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const mockArticles = [
-    { title: `Clinical efficacy of target modulation in ${query}-related cohorts`, authors: 'Smith J., Doe A., et al.', journal: 'Nature Medicine', year: '2025', citations: 142, url: 'https://europepmc.org' },
-    { title: `Structural and thermodynamic characterization of ${query} binding complexes`, authors: 'Kowalski M., Patel R., et al.', journal: 'Journal of Molecular Biology', year: '2024', citations: 89, url: 'https://europepmc.org' },
-    { title: `Genome-wide association meta-analysis identifies novel risk loci near ${query}`, authors: 'Takahashi H., Weber K., et al.', journal: 'Nature Genetics', year: '2026', citations: 45, url: 'https://europepmc.org' },
-    { title: `Safety profiling and long-term adverse events associated with ${query} inhibition`, authors: 'Garcia L., Schmidt T., et al.', journal: 'The Lancet Oncology', year: '2025', citations: 210, url: 'https://europepmc.org' }
-  ];
-
-  const articles = [];
-  for (let i = 0; i < 3; i++) {
-    articles.push(mockArticles[(hash + i) % mockArticles.length]);
-  }
-  return articles;
-};
-
-// fetchEnsemblGenomics - fetches genomic locus, exon maps, and splice transcripts from Ensembl REST API
+// fetchEnsemblGenomics - fetches genomic locus and splice transcripts; returns null when unavailable
 export const fetchEnsemblGenomics = async (geneSymbol) => {
-  if (!geneSymbol) return getFallbackGenomics('Unknown');
+  if (!geneSymbol) return null;
   const cleanSymbol = geneSymbol.trim();
 
   try {
-    const res = await fetch(`https://rest.ensembl.org/lookup/symbol/homo_sapiens/${encodeURIComponent(cleanSymbol)}?expand=1&content-type=application/json`);
-    if (!res.ok) throw new Error('Ensembl API lookup failed');
+    const res = await fetch(
+      `https://rest.ensembl.org/lookup/symbol/homo_sapiens/${encodeURIComponent(cleanSymbol)}?expand=1&content-type=application/json`
+    );
+    if (!res.ok) return null;
     const data = await res.json();
 
-    const chromosome = data.seq_region_name || 'N/A';
+    const chromosome = data.seq_region_name || null;
+    if (!chromosome) return null;
+
     const start = data.start ? data.start.toLocaleString() : 'N/A';
     const end = data.end ? data.end.toLocaleString() : 'N/A';
     const strand = data.strand === 1 ? '+' : (data.strand === -1 ? '-' : 'N/A');
@@ -536,7 +680,7 @@ export const fetchEnsemblGenomics = async (geneSymbol) => {
       start,
       end,
       strand,
-      transcripts: transcripts.slice(0, 5).map(t => ({
+      transcripts: transcripts.slice(0, 8).map(t => ({
         id: t.id,
         name: t.display_name || t.id,
         length: t.length || 0,
@@ -544,67 +688,34 @@ export const fetchEnsemblGenomics = async (geneSymbol) => {
       }))
     };
   } catch (error) {
-    console.warn(`[fetchEnsemblGenomics] Failed to fetch live Ensembl genomics, using fallback:`, error);
-    return getFallbackGenomics(cleanSymbol);
+    console.warn(`[fetchEnsemblGenomics] Failed to fetch live Ensembl genomics:`, error);
+    return null;
   }
 };
 
-const getFallbackGenomics = (symbol) => {
-  let hash = 0;
-  for (let i = 0; i < symbol.length; i++) {
-    hash = symbol.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const chroms = ['1', '3', '7', '11', '17', 'X', 'Y'];
-  const chromosome = chroms[hash % chroms.length];
-  const startVal = 30000000 + (hash % 80000000);
-  const endVal = startVal + 120000 + (hash % 50000);
-  const strand = hash % 2 === 0 ? '+' : '-';
-
-  const transcripts = [];
-  for (let i = 0; i < 4; i++) {
-    transcripts.push({
-      id: `ENST00000${400000 + i * 2000 + (hash % 10000)}`,
-      name: `${symbol}-20${i + 1}`,
-      length: 1200 + (hash % 800) + i * 450,
-      biotype: i === 3 ? 'retained_intron' : 'protein_coding'
-    });
-  }
-
-  return {
-    chromosome,
-    start: startVal.toLocaleString(),
-    end: endVal.toLocaleString(),
-    strand,
-    transcripts
-  };
-};
-
-// fetchGTExExpression - queries tissue expression levels from the GTEx Portal database
+// fetchGTExExpression - queries tissue expression levels from GTEx Portal; returns [] when unavailable
 export const fetchGTExExpression = async (geneSymbol) => {
-  if (!geneSymbol) return getFallbackGTExData('Unknown');
+  if (!geneSymbol) return [];
   const cleanSymbol = geneSymbol.trim();
 
   try {
-    // 1. Resolve gene symbol to Ensembl ID
-    const ensemblRes = await fetch(`https://rest.ensembl.org/lookup/symbol/homo_sapiens/${encodeURIComponent(cleanSymbol)}?content-type=application/json`);
-    if (!ensemblRes.ok) throw new Error('Ensembl symbol lookup for GTEx failed');
+    const ensemblRes = await fetch(
+      `https://rest.ensembl.org/lookup/symbol/homo_sapiens/${encodeURIComponent(cleanSymbol)}?content-type=application/json`
+    );
+    if (!ensemblRes.ok) return [];
     const ensemblData = await ensemblRes.json();
     const ensemblId = ensemblData.id;
-    if (!ensemblId) throw new Error('No Ensembl ID returned');
+    if (!ensemblId) return [];
 
-    // 2. Query GTEx median expression values
-    const gtexRes = await fetch(`https://gtexportal.org/api/v2/expression/medianGeneExpression?gencodeId=${ensemblId}&datasetId=gtex_v8`);
-    if (!gtexRes.ok) throw new Error('GTEx API query failed');
+    const gtexRes = await fetch(
+      `https://gtexportal.org/api/v2/expression/medianGeneExpression?gencodeId=${encodeURIComponent(ensemblId)}&datasetId=gtex_v8`
+    );
+    if (!gtexRes.ok) return [];
     const gtexData = await gtexRes.json();
     const results = gtexData?.medianGeneExpression || [];
 
-    if (results.length === 0) {
-      return getFallbackGTExData(cleanSymbol);
-    }
+    if (results.length === 0) return [];
 
-    // Map and group key tissues for clean visualization
     const tissueMap = {
       'Brain - Cortex': 'Brain',
       'Heart - Left Ventricle': 'Heart',
@@ -620,151 +731,69 @@ export const fetchGTExExpression = async (geneSymbol) => {
     const parsedExpression = [];
     Object.entries(tissueMap).forEach(([gtexTissue, label]) => {
       const match = results.find(r => r.tissueSiteDetailId === gtexTissue);
-      parsedExpression.push({
-        tissue: label,
-        tpm: match ? parseFloat(match.median.toFixed(2)) : 0.0
-      });
+      if (match && typeof match.median === 'number') {
+        parsedExpression.push({
+          tissue: label,
+          tpm: parseFloat(match.median.toFixed(2))
+        });
+      }
     });
 
     return parsedExpression;
   } catch (error) {
-    console.warn(`[fetchGTExExpression] Failed to fetch live GTEx data, using fallback:`, error);
-    return getFallbackGTExData(cleanSymbol);
+    console.warn(`[fetchGTExExpression] Failed to fetch live GTEx data:`, error);
+    return [];
   }
 };
 
-const getFallbackGTExData = (symbol) => {
-  let hash = 0;
-  for (let i = 0; i < symbol.length; i++) {
-    hash = symbol.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const tissues = ['Brain', 'Heart', 'Liver', 'Lung', 'Skeletal Muscle', 'Kidney', 'Pancreas', 'Thyroid'];
-  return tissues.map((tissue, i) => {
-    // Generate deterministic mock TPM value
-    let tpm;
-    if (tissue === 'Brain' && (symbol === 'BRCA1' || symbol === 'BRCA2')) {
-      tpm = 5.2;
-    } else if (tissue === 'Heart' && symbol.includes('EGFR')) {
-      tpm = 18.4;
-    } else {
-      tpm = ((hash + i * 17) % 450) / 10 + 0.1;
-    }
-    return {
-      tissue,
-      tpm: parseFloat(tpm.toFixed(2))
-    };
-  });
-};
-
-// fetchGWASAssociations - queries disease traits and mutations from EBI GWAS Catalog & ClinVar risk mappings
+// fetchGWASAssociations - queries disease traits from EBI GWAS Catalog without attaching fake rsIDs or pathogenicity
 export const fetchGWASAssociations = async (geneSymbol) => {
-  if (!geneSymbol) return getFallbackGWASData('Unknown');
+  if (!geneSymbol) return [];
   const cleanSymbol = geneSymbol.trim();
 
   try {
     const res = await fetch(`https://www.ebi.ac.uk/gwas/rest/api/studies?q=${encodeURIComponent(cleanSymbol)}`);
-    if (!res.ok) throw new Error('GWAS Catalog query failed');
+    if (!res.ok) return [];
     const data = await res.json();
     const studies = data?._embedded?.studies || [];
+    if (studies.length === 0) return [];
 
-    if (studies.length === 0) {
-      return getFallbackGWASData(cleanSymbol);
-    }
-
-    // Extract unique traits associated
-    const traits = new Set();
-    studies.forEach(s => {
-      if (s.diseaseTrait && s.diseaseTrait.trait) {
-        traits.add(s.diseaseTrait.trait);
-      }
-    });
-
-    const uniqueTraits = Array.from(traits).slice(0, 4);
-
-    // Map ClinVar typical variant pathogenicities
-    const variantMockSignificances = [
-      { id: 'rs28897672', significance: 'Pathogenic', trait: 'Hereditary breast and ovarian cancer syndrome' },
-      { id: 'rs80357906', significance: 'Pathogenic', trait: 'Breast cancer risk' },
-      { id: 'rs397509244', significance: 'Pathogenic', trait: 'Lynch syndrome' },
-      { id: 'rs80356890', significance: 'Pathogenic', trait: 'Ovarian cancer susceptibility' }
-    ];
-
-    const results = uniqueTraits.map((trait, i) => {
-      const mockVar = variantMockSignificances[i % variantMockSignificances.length];
-      return {
+    const seenTraits = new Set();
+    const results = [];
+    for (const s of studies) {
+      const trait = s.diseaseTrait?.trait;
+      if (!trait || seenTraits.has(trait)) continue;
+      seenTraits.add(trait);
+      results.push({
         trait,
-        variantId: mockVar.id,
-        significance: 'Pathogenic'
-      };
-    });
+        studyAccession: s.accessionId || null,
+        publicationYear: s.publicationInfo?.publicationDate?.slice(0, 4) || null,
+        sampleSize: s.initialSampleSize || null,
+        url: s.accessionId ? `https://www.ebi.ac.uk/gwas/studies/${s.accessionId}` : null
+      });
+      if (results.length >= 6) break;
+    }
 
     return results;
   } catch (error) {
-    console.warn(`[fetchGWASAssociations] Failed to fetch live GWAS Catalog data, using fallback:`, error);
-    return getFallbackGWASData(cleanSymbol);
+    console.warn(`[fetchGWASAssociations] Failed to fetch live GWAS Catalog data:`, error);
+    return [];
   }
 };
 
-const getFallbackGWASData = (symbol) => {
-  let hash = 0;
-  for (let i = 0; i < symbol.length; i++) {
-    hash = symbol.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const mockData = {
-    'BRCA1': [
-      { trait: 'Breast-ovarian cancer susceptibility', variantId: 'rs80357906', significance: 'Pathogenic' },
-      { trait: 'Breast cancer risk modification', variantId: 'rs397509244', significance: 'Pathogenic' },
-      { trait: 'Ovarian cancer risk', variantId: 'rs80356890', significance: 'Pathogenic' }
-    ],
-    'BRCA2': [
-      { trait: 'Breast-ovarian cancer familial', variantId: 'rs11571833', significance: 'Pathogenic' },
-      { trait: 'Fanconi anemia group D1', variantId: 'rs80359876', significance: 'Pathogenic' }
-    ],
-    'EGFR': [
-      { trait: 'Lung cancer susceptibility', variantId: 'rs121434289', significance: 'Pathogenic' },
-      { trait: 'Somatic resistance to tyrosine kinase inhibitors', variantId: 'rs121434290', significance: 'Drug Resistance' }
-    ]
-  };
-
-  if (mockData[symbol]) return mockData[symbol];
-
-  // Default fallback for any other genes
-  const genericTraits = [
-    'Cardiovascular disease susceptibility', 'Type 2 Diabetes association',
-    'Inflammatory bowel disease risk factor', 'Immunodeficiency clinical correlation'
-  ];
-
-  const results = [];
-  for (let i = 0; i < 2; i++) {
-    results.push({
-      trait: genericTraits[(hash + i) % genericTraits.length],
-      variantId: `rs${120000 + (hash % 900000) + i * 230}`,
-      significance: i === 0 ? 'Risk factor' : 'Pathogenic (VUS)'
-    });
-  }
-
-  return results;
-};
-
-// fetchDrugTrialSuccessRates - queries ClinicalTrials.gov for studies of a drug and aggregates outcomes
+// fetchDrugTrialSuccessRates - queries ClinicalTrials.gov for studies of a drug; returns null when unavailable
 export const fetchDrugTrialSuccessRates = async (drugName) => {
-  if (!drugName) return getFallbackSuccessRates('Unknown');
+  if (!drugName) return null;
   const cleanName = drugName.trim();
 
   try {
-    const url = `https://clinicaltrials.gov/api/v2/studies?query.intr=${encodeURIComponent(cleanName)}&pageSize=100`;
+    const url = `${CLINICAL_TRIALS_BASE}?query.intr=${encodeURIComponent(cleanName)}&pageSize=100`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error('ClinicalTrials.gov search failed');
+    if (!res.ok) return null;
     const data = await res.json();
     const studies = data.studies || [];
 
-    if (studies.length === 0) {
-      return getFallbackSuccessRates(cleanName);
-    }
+    if (studies.length === 0) return null;
 
     let completed = 0;
     let terminated = 0;
@@ -775,7 +804,7 @@ export const fetchDrugTrialSuccessRates = async (drugName) => {
     studies.forEach(s => {
       const status = s.protocolSection?.statusModule?.overallStatus || '';
       const phaseList = s.protocolSection?.designModule?.phases || [];
-      
+
       if (status === 'COMPLETED') {
         completed++;
       } else if (status === 'TERMINATED') {
@@ -814,202 +843,260 @@ export const fetchDrugTrialSuccessRates = async (drugName) => {
     };
   } catch (error) {
     console.warn(`[fetchDrugTrialSuccessRates] Failed to fetch trial outcomes for ${drugName}:`, error);
-    return getFallbackSuccessRates(drugName);
+    return null;
   }
 };
 
-const getFallbackSuccessRates = (drugName) => {
-  let hash = 0;
-  for (let i = 0; i < drugName.length; i++) {
-    hash = drugName.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const total = 10 + (hash % 60);
-  const completed = Math.round(total * (0.5 + (hash % 30) / 100));
-  const terminated = Math.round((total - completed) * 0.55);
-  const withdrawn = total - completed - terminated;
-  const successRate = total > 0 ? Math.round((completed / total) * 100) : 75;
-  const terminationRate = total > 0 ? Math.round((terminated / total) * 100) : 15;
-
-  return {
-    total,
-    completed,
-    terminated,
-    withdrawn,
-    ongoing: Math.round(total * 0.25),
-    successRate,
-    terminationRate,
-    phases: {
-      'Phase 1': Math.round(total * 0.35),
-      'Phase 2': Math.round(total * 0.3),
-      'Phase 3': Math.round(total * 0.25),
-      'Phase 4': Math.round(total * 0.1),
-      'N/A': 0
-    }
-  };
-};
-
-// fetchProteinSubcellularAndConstraint - queries UniProt for subcellular locations and parses gene constraint metrics
+// fetchProteinSubcellularAndConstraint - queries real UniProt metadata & domain/site features; never invents constraint values
 export const fetchProteinSubcellularAndConstraint = async (uniprotId) => {
-  if (!uniprotId) return getFallbackSubcellularAndConstraint('Unknown');
+  if (!uniprotId) return null;
   const cleanId = uniprotId.trim();
 
   try {
-    const url = `https://rest.uniprot.org/uniprotkb/${cleanId}.json`;
+    const url = `${UNIPROT_BASE}/${encodeURIComponent(cleanId)}.json`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error('UniProt fetch failed');
+    if (!res.ok) return null;
     const data = await res.json();
 
-    // 1. Get recommended name and synonyms
+    const geneName = data.genes?.[0]?.geneName?.value || '';
     const recName = data.proteinDescription?.recommendedName?.fullName?.value || '';
-    const alternativeNames = data.proteinDescription?.alternativeNames?.map(n => n.fullName?.value) || [];
-    
-    // Get PDB resolved structures count
+    const alternativeNames = data.proteinDescription?.alternativeNames?.map(n => n.fullName?.value).filter(Boolean) || [];
+
     const pdbCrossRefs = data.uniProtKBCrossReferences?.filter(ref => ref.database === 'PDB') || [];
     const pdbCount = pdbCrossRefs.length;
-    
-    // 2. Parse subcellular location comments
+
     const subLocComments = data.comments?.filter(c => c.commentType === 'SUBCELLULAR_LOCATION') || [];
     const locations = [];
     subLocComments.forEach(c => {
       if (c.subcellularLocations) {
         c.subcellularLocations.forEach(loc => {
-          if (loc.location?.value) {
+          if (loc.location?.value && !locations.includes(loc.location.value)) {
             locations.push(loc.location.value);
           }
         });
       }
     });
 
-    // 3. Parse function description summary
     const funcComment = data.comments?.find(c => c.commentType === 'FUNCTION');
-    const functionSummary = funcComment?.texts?.[0]?.value || 'No summary available.';
+    const rawFunc = funcComment?.texts?.[0]?.value || '';
+    const functionSummary = formatUniProtFunctionSummary(rawFunc, 320);
 
-    // 4. Fallback gnomAD gene constraint metrics based on gene name
-    const geneSymbol = data.genes?.[0]?.geneName?.value || 'Unknown';
-    const constraints = getFallbackConstraints(geneSymbol);
+    const interestingTypes = new Set([
+      'Domain',
+      'Active site',
+      'Binding site',
+      'Region',
+      'Motif',
+      'Zinc finger',
+      'DNA binding',
+      'Repeat',
+      'Transmembrane',
+      'Topological domain',
+      'Modified residue',
+      'Mutagenesis',
+      'Disulfide bond',
+    ]);
+
+    const features = (data.features || [])
+      .filter(f => interestingTypes.has(f.type) && f.location?.start?.value && f.location?.end?.value)
+      .map(f => ({
+        type: f.type,
+        description: f.description || f.type,
+        start: Number(f.location.start.value),
+        end: Number(f.location.end.value),
+      }));
 
     return {
+      geneName,
       recommendedName: recName,
       synonyms: alternativeNames.slice(0, 3),
-      locations: locations.length > 0 ? locations.slice(0, 3) : ['Cytoplasm (implied)'],
-      functionSummary: functionSummary.length > 180 ? functionSummary.substring(0, 177) + '...' : functionSummary,
-      pLI: constraints.pLI,
-      loeuf: constraints.loeuf,
-      pdbCount
+      locations: locations.slice(0, 4),
+      functionSummary,
+      pLI: null,
+      loeuf: null,
+      pdbCount,
+      organism: data.organism?.scientificName || '',
+      sequenceLength: data.sequence?.length || null,
+      features,
     };
   } catch (error) {
     console.warn(`[fetchProteinSubcellularAndConstraint] Failed to fetch UniProt details for ${uniprotId}:`, error);
-    return getFallbackSubcellularAndConstraint(uniprotId);
+    return null;
   }
 };
 
-const getFallbackConstraints = (symbol) => {
-  let hash = 0;
-  for (let i = 0; i < symbol.length; i++) {
-    hash = symbol.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-  
-  if (symbol === 'BRCA1') return { pLI: 1.0, loeuf: 0.12 };
-  if (symbol === 'BRCA2') return { pLI: 1.0, loeuf: 0.22 };
-  if (symbol === 'EGFR') return { pLI: 0.99, loeuf: 0.28 };
-
-  const pLI = (hash % 100) / 100;
-  const loeuf = 0.1 + (hash % 150) / 100;
-  return {
-    pLI: parseFloat(pLI.toFixed(2)),
-    loeuf: parseFloat(loeuf.toFixed(2))
-  };
-};
-
-const getFallbackSubcellularAndConstraint = (uniprotId) => {
-  let hash = 0;
-  for (let i = 0; i < uniprotId.length; i++) {
-    hash = uniprotId.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  const locs = [
-    ['Nucleus', 'Nucleoplasm'],
-    ['Cytoplasm', 'Cytosol'],
-    ['Cell membrane', 'Plasma membrane'],
-    ['Mitochondrion', 'Mitochondrial matrix'],
-    ['Endoplasmic reticulum', 'Lumen']
-  ];
-  
-  return {
-    recommendedName: 'Target bio-receptor protein',
-    synonyms: ['Isoform A', 'Variant B'],
-    locations: locs[hash % locs.length],
-    functionSummary: 'Acts as a critical pathway receptor coordinating intracellular response signaling complexes upon binding.',
-    pLI: 0.85,
-    loeuf: 0.35,
-    pdbCount: hash % 15
-  };
-};
-
-// fetchDrugMechanismAndStatus - queries ChEMBL for molecule max clinical phase and mechanism of action
-export const fetchDrugMechanismAndStatus = async (chemblId) => {
-  if (!chemblId) return getFallbackMechanismAndStatus('Unknown');
+// fetchDrugMechanismAndStatus - queries ChEMBL and PubChem for mechanism, clinical phase, and factual summary
+export const fetchDrugMechanismAndStatus = async (chemblId, fallbackName = '') => {
+  if (!chemblId) return null;
   const cleanId = chemblId.trim();
 
   try {
-    const molRes = await fetch(`https://www.ebi.ac.uk/chembl/api/data/molecule/${cleanId}.json`);
-    if (!molRes.ok) throw new Error('ChEMBL molecule fetch failed');
+    const molRes = await fetch(`${CHEMBL_BASE}/molecule/${encodeURIComponent(cleanId)}.json`);
+    if (!molRes.ok) return null;
     const molData = await molRes.json();
 
-    const maxPhaseVal = molData.max_phase;
-    const phaseLabels = {
-      0: 'Preclinical',
-      1: 'Phase I',
-      2: 'Phase II',
-      3: 'Phase III',
-      4: 'Approved (Phase IV)'
-    };
-    const clinicalPhase = phaseLabels[maxPhaseVal] || (maxPhaseVal ? `Phase ${maxPhaseVal}` : 'Preclinical');
+    const parsedPhase = parseMaxPhase(molData.max_phase);
+    const clinicalPhase = formatClinicalPhaseLabel(parsedPhase);
+    const prefName = molData.pref_name ? formatHumanReadableDrugName(molData.pref_name) : (fallbackName ? formatHumanReadableDrugName(fallbackName) : null);
+    const routes = [];
+    if (molData.oral) routes.push('oral');
+    if (molData.parenteral) routes.push('parenteral');
+    if (molData.topical) routes.push('topical');
 
-    const mechRes = await fetch(`https://www.ebi.ac.uk/chembl/api/data/mechanism.json?molecule_chembl_id=${cleanId}&format=json`);
-    let actionType = 'N/A';
-    let mechanismOfAction = 'N/A';
-    if (mechRes.ok) {
-      const mechData = await mechRes.json();
-      const mechanisms = mechData.mechanisms || [];
+    const parentId = molData.molecule_hierarchy?.parent_chembl_id;
+    const activeId = molData.molecule_hierarchy?.active_chembl_id;
+    const lookupName = prefName || fallbackName || '';
+
+    const [mechRes, pubchemDesc] = await Promise.all([
+      fetch(`${CHEMBL_BASE}/mechanism.json?molecule_chembl_id=${encodeURIComponent(cleanId)}&format=json`).catch(() => null),
+      lookupName ? fetchPubChemDescription(lookupName).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    let actionType = null;
+    let mechanismOfAction = null;
+    const extractMechanism = (mechData) => {
+      const mechanisms = mechData?.mechanisms || [];
       if (mechanisms.length > 0) {
-        actionType = mechanisms[0].action_type || 'N/A';
-        mechanismOfAction = mechanisms[0].mechanism_of_action || 'N/A';
+        actionType = mechanisms[0].action_type || null;
+        mechanismOfAction = mechanisms[0].mechanism_of_action
+          ? sanitizeCopyDashes(mechanisms[0].mechanism_of_action)
+          : null;
+      }
+    };
+
+    if (mechRes && mechRes.ok) {
+      extractMechanism(await mechRes.json());
+    }
+
+    // If salt/form record had no direct mechanism row, check parent or active ChEMBL ID
+    if (!mechanismOfAction) {
+      const altId = (parentId && parentId !== cleanId) ? parentId : ((activeId && activeId !== cleanId) ? activeId : null);
+      if (altId) {
+        const altMechRes = await fetch(`${CHEMBL_BASE}/mechanism.json?molecule_chembl_id=${encodeURIComponent(altId)}&format=json`).catch(() => null);
+        if (altMechRes && altMechRes.ok) {
+          extractMechanism(await altMechRes.json());
+        }
       }
     }
 
-    return {
+    const descriptionSummary = buildDrugSummarySentence({
+      moleculeType: molData.molecule_type || null,
       clinicalPhase,
-      maxPhase: maxPhaseVal || 0,
+      maxPhase: parsedPhase,
+      firstApproval: molData.first_approval || null,
+      routes,
+      mechanismOfAction,
+      pubchemDescription: pubchemDesc?.description || null,
+    });
+
+    return {
+      prefName,
+      moleculeType: molData.molecule_type || null,
+      clinicalPhase,
+      maxPhase: parsedPhase,
+      firstApproval: molData.first_approval || null,
+      routes,
       actionType,
-      mechanismOfAction: mechanismOfAction.length > 120 ? mechanismOfAction.substring(0, 117) + '...' : mechanismOfAction
+      mechanismOfAction: mechanismOfAction
+        ? trimToSentence(mechanismOfAction, 180)
+        : null,
+      pubchemDescription: pubchemDesc?.description || null,
+      pubchemSource: pubchemDesc?.source || null,
+      descriptionSummary: descriptionSummary || null,
     };
   } catch (error) {
     console.warn(`[fetchDrugMechanismAndStatus] Failed to fetch ChEMBL mechanisms for ${chemblId}:`, error);
-    return getFallbackMechanismAndStatus(chemblId);
+    return null;
   }
 };
 
-const getFallbackMechanismAndStatus = (chemblId) => {
-  let hash = 0;
-  for (let i = 0; i < chemblId.length; i++) {
-    hash = chemblId.charCodeAt(i) + ((hash << 5) - hash);
+// fetchTrialDetails - fetches real ClinicalTrials.gov metadata for a trial detail view or reload
+export const fetchTrialDetails = async (nctId) => {
+  if (!nctId) return null;
+  const cleanId = nctId.trim();
+
+  try {
+    const res = await fetch(`${CLINICAL_TRIALS_BASE}/${encodeURIComponent(cleanId)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const ps = data.protocolSection || {};
+    const briefTitle = ps.identificationModule?.briefTitle || '';
+    const officialTitle = ps.identificationModule?.officialTitle || '';
+    const overallStatus = ps.statusModule?.overallStatus || '';
+    const sponsor = ps.sponsorCollaboratorsModule?.leadSponsor?.name || '';
+    const briefSummary = ps.descriptionModule?.briefSummary || '';
+    const conditions = ps.conditionsModule?.conditions || [];
+    const countries = Array.from(
+      new Set((ps.contactsLocationsModule?.locations || []).map(l => l.country).filter(Boolean))
+    );
+
+    return {
+      briefTitle: sanitizeCopyDashes(briefTitle),
+      officialTitle: sanitizeCopyDashes(officialTitle),
+      overallStatus,
+      sponsor: sanitizeCopyDashes(sponsor),
+      briefSummary: trimToSentence(briefSummary, 280),
+      conditions,
+      countries
+    };
+  } catch (error) {
+    console.warn(`[fetchTrialDetails] Failed to fetch trial details for ${nctId}:`, error);
+    return null;
   }
-  hash = Math.abs(hash);
-
-  const phases = ['Preclinical', 'Phase I', 'Phase II', 'Phase III', 'Approved (Phase IV)'];
-  const actions = ['Inhibitor', 'Antagonist', 'Agonist', 'Modulator', 'Blocker'];
-
-  return {
-    clinicalPhase: phases[hash % phases.length],
-    maxPhase: hash % phases.length,
-    actionType: actions[hash % actions.length],
-    mechanismOfAction: 'Exerts selective catalytic modulation blocking substrate binding pockets on protein complexes.'
-  };
 };
 
+// Query real ChEMBL bioactivity assays against key human safety off-targets
+const SAFETY_PANEL_TARGETS = [
+  { targetId: 'CHEMBL240', name: 'hERG (K+ Channel)', gene: 'KCNH2' },
+  { targetId: 'CHEMBL340', name: 'CYP3A4 Isozyme', gene: 'CYP3A4' },
+  { targetId: 'CHEMBL289', name: 'CYP2D6 Isozyme', gene: 'CYP2D6' },
+  { targetId: 'CHEMBL221', name: 'COX-1 Isoform', gene: 'PTGS1' },
+  { targetId: 'CHEMBL203', name: 'EGFR Kinase Domain', gene: 'EGFR' },
+];
 
+export const fetchChEMBLOffTargetPanel = async (chemblId) => {
+  if (!chemblId || !String(chemblId).toUpperCase().startsWith('CHEMBL')) return [];
+  try {
+    const targetIds = SAFETY_PANEL_TARGETS.map(t => t.targetId).join(',');
+    const url = `${CHEMBL_BASE}/activity.json?molecule_chembl_id=${encodeURIComponent(chemblId)}&target_chembl_id__in=${targetIds}&limit=50&format=json`;
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const activities = data.activities || [];
+    if (activities.length === 0) return [];
+
+    return SAFETY_PANEL_TARGETS.map(panelTarget => {
+      const matched = activities.filter(
+        a => a.target_chembl_id === panelTarget.targetId && a.standard_value && a.standard_type
+      );
+      if (matched.length === 0) return null;
+      const first = matched[0];
+      return {
+        target: panelTarget.name,
+        gene: panelTarget.gene,
+        targetId: panelTarget.targetId,
+        standardType: first.standard_type,
+        relation: first.standard_relation || '=',
+        value: first.standard_value,
+        units: first.standard_units || '',
+        assayCount: matched.length
+      };
+    }).filter(Boolean);
+  } catch (error) {
+    console.warn(`[fetchChEMBLOffTargetPanel] Failed for ${chemblId}:`, error);
+    return [];
+  }
+};
+
+// Unified entity metadata loader for detail view & hash reload
+export const fetchEntitySummary = async (item) => {
+  if (!item || !item.id) return null;
+  const type = normalizeEntityType(item.type, item.id);
+  if (type === 'Protein') {
+    return fetchProteinSubcellularAndConstraint(item.id);
+  }
+  if (type === 'Clinical Trial') {
+    return fetchTrialDetails(item.id);
+  }
+  return fetchDrugMechanismAndStatus(item.id, item.name);
+};

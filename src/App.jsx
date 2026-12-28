@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Search, LayoutDashboard, Database, Activity, Settings, Bell, ChevronRight, FlaskConical, Loader2, ExternalLink, Menu, X, Mail, Copy, Download, Clock, TrendingUp, Trash2, Sparkles, ShieldCheck, Award, Zap, BarChart3, Dna, Atom, Scissors, BookOpen } from 'lucide-react';
-import { searchBiomedicalData, fetchRecentTrials, fetchLiveMetrics, fetchLiveDatabaseStats, fetchFDASafetyData, fetchPubChemData, fetchReactomePathways, fetchEuropePMCPublications, fetchEnsemblGenomics, fetchGTExExpression, fetchGWASAssociations, fetchDrugTrialSuccessRates, fetchProteinSubcellularAndConstraint, fetchDrugMechanismAndStatus } from './api';
+import { Search, LayoutDashboard, Database, Activity, Settings, Bell, ChevronRight, FlaskConical, Loader2, ExternalLink, Menu, X, Mail, Copy, Download, Clock, TrendingUp, Trash2, ShieldCheck, Award, Zap, Dna, Atom, Scissors, BookOpen, WifiOff, RefreshCw, FileText } from 'lucide-react';
+import { searchBiomedicalData, fetchRecentTrials, fetchLiveMetrics, fetchLiveDatabaseStats, fetchFDASafetyData, fetchPubChemData, fetchReactomePathways, fetchEuropePMCPublications, fetchEnsemblGenomics, fetchGTExExpression, fetchGWASAssociations, fetchDrugTrialSuccessRates, fetchProteinSubcellularAndConstraint, fetchDrugMechanismAndStatus, fetchEntitySummary, formatHumanReadableDrugName, buildDrugSummarySentence } from './api';
 import InteractionMap from './InteractionMap';
 import BindingVisualizer from './BindingVisualizer';
 import Protein3DViewer from './Protein3DViewer';
@@ -8,8 +8,10 @@ import PhylogeneticTree from './PhylogeneticTree';
 import ChemicalStructureEditor from './ChemicalStructureEditor';
 import CRISPRGuideDesigner from './CRISPRGuideDesigner';
 import PatentLiteratureDigest from './PatentLiteratureDigest';
-import MultiOmicsExpression from './MultiOmicsExpression';
 import ProteomeOffTargetScreening from './ProteomeOffTargetScreening';
+import GlobalTrialMap from './components/GlobalTrialMap';
+import { buildRouteHash, parseRouteHash, normalizeEntityType, isProteinTypeOrId, isTrialTypeOrId } from './lib/routing';
+import { buildEntityDigest } from './lib/digest';
 import { Capacitor } from '@capacitor/core';
 import LoginScreen from './LoginScreen';
 import { GUEST_USER } from './auth/guestUser';
@@ -81,23 +83,6 @@ const normalizePhase = (phaseStr) => {
 
 
 
-const INITIAL_PENDING_ANALYSES = [
-  { id: 'PA-001', title: 'Affinity Simulation: Imatinib derivative vs BCR-ABL', category: 'Drug Validation', status: 'simulating' },
-  { id: 'PA-002', title: 'Pathogenicity Re-classification for BRCA1 Variant #821', category: 'Genomics', status: 'queued' },
-  { id: 'PA-003', title: 'Ki Inhibition Constant estimation for ChEMBL25', category: 'Drug-Target Assay', status: 'running' },
-  { id: 'PA-004', title: 'Target Engagement Model for AURA-928', category: 'Compound Profile', status: 'simulating' },
-  { id: 'PA-005', title: 'Phase II Protocol Alignment check for NCT00868335', category: 'Clinical Compliance', status: 'queued' },
-  { id: 'PA-006', title: 'Somatic mutation impact scoring on EGFR', category: 'Genomics', status: 'running' },
-  { id: 'PA-007', title: 'Auto-curation of PubMed abstract ID 3829102', category: 'Literature Bridge', status: 'queued' },
-  { id: 'PA-008', title: 'Structure-Activity Relationship mapping for Imatinib', category: 'Molecular Chemistry', status: 'simulating' },
-  { id: 'PA-009', title: 'Evolutionary Conservation check for BRCA1 promoter region', category: 'TF Binding Study', status: 'queued' },
-  { id: 'PA-010', title: 'Pharmacokinetics model verification for Molecule AURA-928', category: 'ADME Prediction', status: 'running' },
-  { id: 'PA-011', title: 'Safety profile evaluation against openFDA data', category: 'Toxicology Review', status: 'simulating' },
-  { id: 'PA-012', title: 'Multiple Sequence Alignment for BRCA1 homologous proteins', category: 'Phylogeny', status: 'queued' },
-  { id: 'PA-013', title: 'IC50 comparison chart generation', category: 'Visual Report', status: 'running' },
-  { id: 'PA-014', title: 'ChEMBL bioactivity dataset synchronization', category: 'Data Sync', status: 'queued' },
-  { id: 'PA-015', title: 'User interface telemetry and server logs audit', category: 'Telemetry', status: 'running' }
-];
 const TRENDING_TARGETS = ['EGFR', 'BRCA1', 'Imatinib', 'NCT00868335', 'HER2', 'BRAF'];
 const PRESET_COMPOUNDS = [
   { name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', formula: 'C9H8O4' },
@@ -232,13 +217,29 @@ const renderCompositionChart = (formula) => {
 };
 
 function App() {
-  const [pendingAnalyses, setPendingAnalyses] = useState(INITIAL_PENDING_ANALYSES);
+  const [initialRoute] = useState(() =>
+    parseRouteHash(typeof window !== 'undefined' ? window.location.hash : '')
+  );
+
+  const [pendingAnalyses, setPendingAnalyses] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [showNotifications, setShowNotifications] = useState(false);
-  const prevAnalysesRef = useRef(pendingAnalyses);
+  const prevAnalysesRef = useRef([]);
   const [isLoaded, setIsLoaded] = useState(false);
   const [comparisonMode, setComparisonMode] = useState('grid');
+  const [offline, setOffline] = useState(() => isOffline());
   const searchBlurTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    const handleOnline = () => setOffline(false);
+    const handleOffline = () => setOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
 
 
@@ -278,77 +279,115 @@ function App() {
   }, []);
 
   const [liveStats, setLiveStats] = useState({
-    trials: '65,239',
-    trialsChange: '+3.4%',
-    molecules: '2,878,135',
-    loading: true
+    trials: null,
+    molecules: null,
+    loading: true,
+    live: false
   });
 
   const [trialDistribution, setTrialDistribution] = useState({
-    regions: [
-      { label: 'North America', value: '42% (511 trials)', fill: '42%' },
-      { label: 'Europe', value: '31% (377 trials)', fill: '31%' },
-      { label: 'East Asia', value: '18% (219 trials)', fill: '18%' },
-      { label: 'South America', value: '5% (61 trials)', fill: '5%' },
-      { label: 'Rest of World', value: '4% (49 trials)', fill: '4%' }
-    ],
-    phases: [
-      { count: 184, label: 'Phase I' },
-      { count: 425, label: 'Phase II' },
-      { count: 486, label: 'Phase III' },
-      { count: 122, label: 'Phase IV' }
-    ],
-    countries: [
-      { name: 'United States', count: 482 },
-      { name: 'United Kingdom', count: 120 },
-      { name: 'Germany', count: 94 },
-      { name: 'Japan', count: 85 },
-      { name: 'France', count: 72 }
-    ]
+    available: false,
+    sampleSize: 0,
+    regions: [],
+    phases: [],
+    countries: []
   });
 
-  useEffect(() => {
-    // Log system upgrades to browser console
-    console.log(
-      `%c AURA Biomedical Engine - Live Upgrades Installed %c\n` +
-      `🧬 Ensembl: Genomic coordinates & transcripts\n` +
-      `📊 GTEx Portal: Tissue expression profiles\n` +
-      `📚 Europe PMC: Literature research queries\n` +
-      `🏥 GWAS Catalog: Clinical risk trait mappings\n` +
-      `💎 RCSB PDB: Resolved crystallographic structural models`,
-      `background: #7c3aed; color: #fff; font-weight: bold; padding: 4px 8px; border-radius: 4px; font-size: 12px; margin-bottom: 6px;`,
-      `color: #bbf7d0; font-size: 11px; line-height: 1.6;`
-    );
-
-    const loadStats = async () => {
-      try {
-        const stats = await fetchLiveDatabaseStats();
-        setLiveStats({
-          trials: stats.trials.toLocaleString(),
-          trialsChange: '+3.4%',
-          molecules: stats.molecules.toLocaleString(),
-          loading: false
-        });
-      } catch (err) {
-        console.error("Failed to load live database stats:", err);
-      }
-    };
-    loadStats();
+  const loadStats = useCallback(async () => {
+    await Promise.resolve();
+    setLiveStats(prev => ({ ...prev, loading: true }));
+    try {
+      const stats = await fetchLiveDatabaseStats();
+      setLiveStats({
+        trials: stats.trials,
+        molecules: stats.molecules,
+        loading: false,
+        live: Boolean(stats.live)
+      });
+    } catch (err) {
+      console.error('Failed to load live database stats:', err);
+      setLiveStats({
+        trials: null,
+        molecules: null,
+        loading: false,
+        live: false
+      });
+    }
   }, []);
 
-  const dailyStats = { 
-    trials: liveStats.trials, 
-    trialsChange: liveStats.trialsChange, 
-    molecules: liveStats.molecules, 
-    pending: pendingAnalyses.length.toString() 
+  useEffect(() => {
+    let active = true;
+    fetchLiveDatabaseStats()
+      .then((stats) => {
+        if (!active) return;
+        setLiveStats({
+          trials: stats.trials,
+          molecules: stats.molecules,
+          loading: false,
+          live: Boolean(stats.live)
+        });
+      })
+      .catch((err) => {
+        console.error('Failed to load live database stats:', err);
+        if (!active) return;
+        setLiveStats({
+          trials: null,
+          molecules: null,
+          loading: false,
+          live: false
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const dailyStats = {
+    trials: liveStats.loading
+      ? 'Loading...'
+      : (typeof liveStats.trials === 'number' ? liveStats.trials.toLocaleString() : 'Unavailable'),
+    molecules: liveStats.loading
+      ? 'Loading...'
+      : (typeof liveStats.molecules === 'number' ? liveStats.molecules.toLocaleString() : 'Unavailable'),
+    pending: pendingAnalyses.length.toString()
   };
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFilter, setSearchFilter] = useState('all');
   const [highlightSearch, setHighlightSearch] = useState(false);
   const searchInputRef = useRef(null);
+  // Publish the sticky top bar height as --top-bar-height on <main> so sticky panels
+  // (e.g. Recent Insights) dock cleanly below it instead of sliding underneath.
+  const topBarResizeObserverRef = useRef(null);
+  const topBarRef = useCallback((node) => {
+    topBarResizeObserverRef.current?.disconnect();
+    topBarResizeObserverRef.current = null;
+    if (!node || !node.parentElement) return;
+    const host = node.parentElement;
+    const syncTopBarHeight = () => {
+      host.style.setProperty('--top-bar-height', `${Math.ceil(node.getBoundingClientRect().height)}px`);
+    };
+    syncTopBarHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(syncTopBarHeight);
+      observer.observe(node);
+      topBarResizeObserverRef.current = observer;
+    }
+  }, []);
   const [results, setResults] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [selectedItem, setSelectedItem] = useState(null);
+  const [selectedItem, setSelectedItemState] = useState(() => initialRoute.selectedItem);
+  const setSelectedItem = useCallback((next) => {
+    if (!next) {
+      setSelectedItemState(null);
+      return;
+    }
+    setSelectedItemState({
+      ...next,
+      type: normalizeEntityType(next.type, next.id),
+    });
+  }, []);
+  const [entityMeta, setEntityMeta] = useState(null);
+  const [entityMetaLoading, setEntityMetaLoading] = useState(false);
   const [activeMetrics, setActiveMetrics] = useState(null);
   const [metricsLoading, setMetricsLoading] = useState(false);
 
@@ -390,7 +429,7 @@ function App() {
   const [sandboxShowDropdown, setSandboxShowDropdown] = useState(false);
   const [comparisonDetails, setComparisonDetails] = useState({});
   const [comparisonList, setComparisonList] = useState([]);
-  const [showComparison, setShowComparison] = useState(false);
+  const [showComparison, setShowComparison] = useState(() => initialRoute.showComparison);
 
   useEffect(() => {
     if (!showComparison || comparisonList.length === 0) return;
@@ -478,31 +517,52 @@ function App() {
 
 
 
-  // Reset tab selection when selectedItem changes
+  const [fdaFetched, setFdaFetched] = useState(false);
+  const [pubChemFetched, setPubChemFetched] = useState(false);
+  const [reactomeFetched, setReactomeFetched] = useState(false);
+  const [publicationsFetched, setPublicationsFetched] = useState(false);
+  const [ensemblFetched, setEnsemblFetched] = useState(false);
+  const [gtexFetched, setGtexFetched] = useState(false);
+  const [gwasFetched, setGwasFetched] = useState(false);
+  const [clinicalTrialsFetched, setClinicalTrialsFetched] = useState(false);
+
+  // Reset tab selection and per-item fetched flags when selectedItem changes
   useEffect(() => {
     if (selectedItem) {
-      const isProtein = selectedItem.type === 'Protein' || /^[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}$/i.test(selectedItem.id);
+      const isProtein = isProteinTypeOrId(selectedItem.type, selectedItem.id);
+      const isTrial = isTrialTypeOrId(selectedItem.type, selectedItem.id);
       Promise.resolve().then(() => {
-        setActiveDetailTab(isProtein ? 'structure' : 'affinity');
+        setActiveDetailTab(isProtein ? 'structure' : (isTrial ? 'overview' : 'affinity'));
+        setEntityMeta(null);
         setFdaSafetyData(null);
+        setFdaFetched(false);
         setPubChemData(null);
+        setPubChemFetched(false);
         setReactomePathways([]);
+        setReactomeFetched(false);
         setSandboxSmiles('');
         setSandboxData(null);
         setPublicationsData([]);
+        setPublicationsFetched(false);
         setEnsemblData(null);
+        setEnsemblFetched(false);
         setGtexData([]);
+        setGtexFetched(false);
         setGwasData([]);
+        setGwasFetched(false);
         setClinicalTrialsData(null);
+        setClinicalTrialsFetched(false);
       });
     }
   }, [selectedItem]);
 
-  // Fetch live metrics when selectedItem changes
+  // Fetch real entity metadata & live metrics when selectedItem changes
   useEffect(() => {
     if (!selectedItem) {
       Promise.resolve().then(() => {
         setActiveMetrics(null);
+        setEntityMeta(null);
+        setEntityMetaLoading(false);
       });
       return;
     }
@@ -510,23 +570,34 @@ function App() {
     let active = true;
     Promise.resolve().then(() => {
       setMetricsLoading(true);
+      setEntityMetaLoading(true);
     });
 
     fetchLiveMetrics(selectedItem)
       .then((res) => {
         if (active) {
-          Promise.resolve().then(() => {
-            setActiveMetrics(res);
-            setMetricsLoading(false);
-          });
+          setActiveMetrics(res);
+          setMetricsLoading(false);
         }
       })
       .catch((err) => {
         console.error('Error fetching live metrics:', err);
         if (active) {
-          Promise.resolve().then(() => {
-            setMetricsLoading(false);
-          });
+          setMetricsLoading(false);
+        }
+      });
+
+    fetchEntitySummary(selectedItem)
+      .then((meta) => {
+        if (active) {
+          setEntityMeta(meta);
+          setEntityMetaLoading(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Error fetching entity summary:', err);
+        if (active) {
+          setEntityMetaLoading(false);
         }
       });
 
@@ -539,106 +610,110 @@ function App() {
   useEffect(() => {
     if (!selectedItem) return;
 
-    const isProtein = selectedItem.type === 'Protein' || /^[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}$/i.test(selectedItem.id);
+    const isProtein = isProteinTypeOrId(selectedItem.type, selectedItem.id);
+    const isTrial = isTrialTypeOrId(selectedItem.type, selectedItem.id);
     const drugName = selectedItem.name;
 
-    if (activeDetailTab === 'safety' && !isProtein && !fdaSafetyData) {
+    if (activeDetailTab === 'safety' && !isProtein && !isTrial && !fdaFetched) {
       Promise.resolve().then(() => {
+        setFdaFetched(true);
         setFdaLoading(true);
       });
       fetchFDASafetyData(drugName).then(data => {
-        Promise.resolve().then(() => {
-          setFdaSafetyData(data);
-          setFdaLoading(false);
-        });
+        setFdaSafetyData(data);
+        setFdaLoading(false);
       });
     }
 
-    if (activeDetailTab === 'cheminformatics' && !isProtein && !pubChemData) {
+    if (activeDetailTab === 'cheminformatics' && !isProtein && !isTrial && !pubChemFetched) {
       Promise.resolve().then(() => {
+        setPubChemFetched(true);
         setPubChemLoading(true);
       });
       fetchPubChemData(drugName).then(data => {
-        Promise.resolve().then(() => {
-          setPubChemData(data);
-          setSandboxSmiles(data.smiles);
-          setPubChemLoading(false);
-        });
+        setPubChemData(data);
+        if (data?.smiles) setSandboxSmiles(data.smiles);
+        setPubChemLoading(false);
       });
     }
 
-    if (activeDetailTab === 'pathways' && isProtein && reactomePathways.length === 0) {
+    if (activeDetailTab === 'pathways' && isProtein && !reactomeFetched) {
       Promise.resolve().then(() => {
+        setReactomeFetched(true);
         setReactomeLoading(true);
       });
       fetchReactomePathways(selectedItem.id).then(data => {
-        Promise.resolve().then(() => {
-          setReactomePathways(data);
-          setReactomeLoading(false);
-        });
+        setReactomePathways(data);
+        setReactomeLoading(false);
       });
     }
 
-    if (activeDetailTab === 'publications' && publicationsData.length === 0) {
+    if (activeDetailTab === 'publications' && !publicationsFetched) {
       Promise.resolve().then(() => {
+        setPublicationsFetched(true);
         setPublicationsLoading(true);
       });
       fetchEuropePMCPublications(selectedItem.name).then(data => {
-        Promise.resolve().then(() => {
-          setPublicationsData(data);
-          setPublicationsLoading(false);
-        });
+        setPublicationsData(data);
+        setPublicationsLoading(false);
       });
     }
 
-    if (activeDetailTab === 'genomics' && isProtein && !ensemblData) {
+    if (activeDetailTab === 'genomics' && isProtein && !ensemblFetched) {
       Promise.resolve().then(() => {
+        setEnsemblFetched(true);
         setEnsemblLoading(true);
       });
       fetchEnsemblGenomics(selectedItem.name).then(data => {
-        Promise.resolve().then(() => {
-          setEnsemblData(data);
-          setEnsemblLoading(false);
-        });
+        setEnsemblData(data);
+        setEnsemblLoading(false);
       });
     }
 
-    if (activeDetailTab === 'expression' && isProtein && gtexData.length === 0) {
+    if (activeDetailTab === 'expression' && isProtein && !gtexFetched) {
       Promise.resolve().then(() => {
+        setGtexFetched(true);
         setGtexLoading(true);
       });
       fetchGTExExpression(selectedItem.name).then(data => {
-        Promise.resolve().then(() => {
-          setGtexData(data);
-          setGtexLoading(false);
-        });
+        setGtexData(data);
+        setGtexLoading(false);
       });
     }
 
-    if (activeDetailTab === 'variants' && isProtein && gwasData.length === 0) {
+    if (activeDetailTab === 'variants' && isProtein && !gwasFetched) {
       Promise.resolve().then(() => {
+        setGwasFetched(true);
         setGwasLoading(true);
       });
       fetchGWASAssociations(selectedItem.name).then(data => {
-        Promise.resolve().then(() => {
-          setGwasData(data);
-          setGwasLoading(false);
-        });
+        setGwasData(data);
+        setGwasLoading(false);
       });
     }
 
-    if (activeDetailTab === 'clinical' && !isProtein && !clinicalTrialsData) {
+    if (activeDetailTab === 'clinical' && !isProtein && !isTrial && !clinicalTrialsFetched) {
       Promise.resolve().then(() => {
+        setClinicalTrialsFetched(true);
         setClinicalTrialsLoading(true);
       });
       fetchDrugTrialSuccessRates(drugName).then(data => {
-        Promise.resolve().then(() => {
-          setClinicalTrialsData(data);
-          setClinicalTrialsLoading(false);
-        });
+        setClinicalTrialsData(data);
+        setClinicalTrialsLoading(false);
       });
     }
-  }, [selectedItem, activeDetailTab, fdaSafetyData, pubChemData, reactomePathways.length, publicationsData.length, ensemblData, gtexData.length, gwasData.length, clinicalTrialsData]);
+  }, [
+    selectedItem,
+    activeDetailTab,
+    fdaFetched,
+    pubChemFetched,
+    reactomeFetched,
+    publicationsFetched,
+    ensemblFetched,
+    gtexFetched,
+    gwasFetched,
+    clinicalTrialsFetched
+  ]);
 
   // SMILES sandbox debounce property loader
   useEffect(() => {
@@ -668,88 +743,45 @@ function App() {
     return () => clearTimeout(delayDebounceFn);
   }, [sandboxSmiles]);
 
-  const [activeView, setActiveView] = useState('dashboard');
+  const [activeView, setActiveView] = useState(() => initialRoute.activeView);
   const [showProfile, setShowProfile] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showPendingModal, setShowPendingModal] = useState(false);
   const [showGlobalMapModal, setShowGlobalMapModal] = useState(false);
 
-  // Synchronize state -> hash router
+  // Synchronize state -> hash router (using safe slash-free type slugs and encoded segments)
   useEffect(() => {
-    let newHash;
-    if (selectedItem) {
-      newHash = `detail/${selectedItem.type}/${selectedItem.id}/${encodeURIComponent(selectedItem.name)}`;
-    } else if (activeView === 'dashboard') {
-      if (showComparison) {
-        newHash = 'compare';
-      } else {
-        newHash = 'dashboard';
-      }
-    } else {
-      newHash = activeView;
-    }
-    
+    const newHash = buildRouteHash({ activeView, showComparison, selectedItem });
     if (window.location.hash !== `#${newHash}`) {
       window.location.hash = newHash;
     }
   }, [activeView, showComparison, selectedItem]);
 
-  // Synchronize hash router -> state
+  // Synchronize hash router -> state (supports all views including blast, editor, crispr, patents, and detail)
   useEffect(() => {
     const handleHashChange = () => {
-      const hash = window.location.hash.replace('#', '') || 'dashboard';
-      
-      if (hash === 'dashboard') {
-        setActiveView('dashboard');
-        setShowComparison(false);
-        setSelectedItem(null);
-      } else if (hash === 'compare') {
-        setActiveView('dashboard');
-        setShowComparison(true);
-        setSelectedItem(null);
-      } else if (hash === 'library') {
-        setActiveView('library');
-        setShowComparison(false);
-        setSelectedItem(null);
-      } else if (hash === 'trials') {
-        setActiveView('trials');
-        setShowComparison(false);
-        setSelectedItem(null);
-      } else if (hash === 'settings') {
-        setActiveView('settings');
-        setShowComparison(false);
-        setSelectedItem(null);
-      } else if (hash === 'contact') {
-        setActiveView('contact');
-        setShowComparison(false);
-        setSelectedItem(null);
-      } else if (hash.startsWith('detail/')) {
-        const parts = hash.split('/');
-        if (parts.length >= 4) {
-          const type = parts[1];
-          const id = parts[2];
-          const name = decodeURIComponent(parts[3]);
-          
-          if (!selectedItem || selectedItem.id !== id) {
-            setActiveView('dashboard');
-            setShowComparison(false);
-            setSelectedItem({
-              type,
-              id,
-              name,
-              details: type === 'Protein' ? 'Receptor target profile' : 'Therapeutic compound details',
-              status: 'Active Connection'
-            });
+      const parsed = parseRouteHash(window.location.hash);
+      setActiveView(parsed.activeView);
+      setShowComparison(parsed.showComparison);
+      if (parsed.selectedItem) {
+        setSelectedItemState((prev) => {
+          if (
+            prev &&
+            prev.id === parsed.selectedItem.id &&
+            normalizeEntityType(prev.type, prev.id) === parsed.selectedItem.type
+          ) {
+            return prev;
           }
-        }
+          return parsed.selectedItem;
+        });
+      } else {
+        setSelectedItemState(null);
       }
     };
 
-    handleHashChange();
-
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [selectedItem]);
+  }, []);
 
   // EBI Alignment Integration state
   const [selectedAlignmentJob, setSelectedAlignmentJob] = useState(null);
@@ -759,84 +791,6 @@ function App() {
   const [alignmentLoading, setAlignmentLoading] = useState(false);
   const [alignmentError, setAlignmentError] = useState('');
   const [isSubmittingAlignment, setIsSubmittingAlignment] = useState(false);
-
-  // Generate random pending analysis items
-  const generateRandomAnalysis = () => {
-    const molecules = ['Imatinib', 'AURA-928', 'Lapatinib', 'Gefitinib', 'Vemurafenib', 'Sorafenib', 'Dasatinib', 'Nilotinib'];
-    const targets = ['BCR-ABL', 'EGFR', 'BRAF', 'HER2', 'VEGFR2', 'PDGFR', 'KIT', 'ALK'];
-    const genes = ['BRCA1', 'BRCA2', 'TP53', 'EGFR', 'KRAS', 'ALK', 'MYC', 'APC'];
-    const categories = ['Drug Validation', 'Genomics', 'Drug-Target Assay', 'Compound Profile', 'Clinical Compliance', 'Molecular Chemistry', 'Toxicology Review', 'Phylogeny'];
-    
-    const category = categories[Math.floor(Math.random() * categories.length)];
-    let title;
-    
-    switch (category) {
-      case 'Drug Validation':
-        title = `Affinity Simulation: ${molecules[Math.floor(Math.random() * molecules.length)]} vs ${targets[Math.floor(Math.random() * targets.length)]}`;
-        break;
-      case 'Genomics':
-        title = `Pathogenicity Re-classification for ${genes[Math.floor(Math.random() * genes.length)]} Variant #${Math.floor(Math.random() * 900) + 100}`;
-        break;
-      case 'Drug-Target Assay':
-        title = `Ki Inhibition Constant estimation for ChEMBL${Math.floor(Math.random() * 90000) + 10000}`;
-        break;
-      case 'Compound Profile':
-        title = `Target Engagement Model for ${molecules[Math.floor(Math.random() * molecules.length)]}`;
-        break;
-      case 'Clinical Compliance':
-        title = `Phase II Protocol Alignment check for NCT0${Math.floor(Math.random() * 90000000) + 10000000}`;
-        break;
-      default:
-        title = `Structure-Activity Relationship mapping for ${molecules[Math.floor(Math.random() * molecules.length)]}`;
-    }
-    
-    const statuses = ['queued', 'running', 'simulating'];
-    const status = statuses[Math.floor(Math.random() * statuses.length)];
-    
-    const id = `PA-${Math.floor(Math.random() * 900) + 100}`;
-    return { id, title, category, status };
-  };
-
-  // Simulate analysis pipeline progress updates
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setPendingAnalyses((prev) => {
-        const rand = Math.random();
-        
-        // Complete an active task (remove it) - 40% chance if there are items
-        if (rand < 0.4 && prev.length > 3) {
-          const activeIndices = prev.map((item, idx) => ((item.status === 'running' || item.status === 'simulating') && !item.isRealJob) ? idx : -1).filter(idx => idx !== -1);
-          if (activeIndices.length > 0) {
-            const indexToRemove = activeIndices[Math.floor(Math.random() * activeIndices.length)];
-            return prev.filter((_, idx) => idx !== indexToRemove);
-          }
-        }
-        
-        // Start a queued task (queued -> running/simulating) - 30% chance
-        if (rand < 0.7) {
-          const queuedIndices = prev.map((item, idx) => (item.status === 'queued' && !item.isRealJob) ? idx : -1).filter(idx => idx !== -1);
-          if (queuedIndices.length > 0) {
-            const indexToStart = queuedIndices[Math.floor(Math.random() * queuedIndices.length)];
-            const nextStatus = Math.random() > 0.5 ? 'running' : 'simulating';
-            return prev.map((item, idx) => idx === indexToStart ? { ...item, status: nextStatus } : item);
-          }
-        }
-        
-        // Add a new queued task - 30% chance or if count gets low
-        const simulatedCount = prev.filter(item => !item.isRealJob).length;
-        if (simulatedCount < 15) {
-          const newTask = generateRandomAnalysis();
-          if (!prev.some(item => item.id === newTask.id)) {
-            return [...prev, newTask];
-          }
-        }
-        
-        return prev;
-      });
-    }, 5000);
-    
-    return () => clearInterval(interval);
-  }, []);
 
   // Poll real EMBL-EBI jobs in real time
   useEffect(() => {
@@ -1329,19 +1283,13 @@ function App() {
             .sort((a, b) => b.count - a.count);
           
           const topCountries = sortedCountries.slice(0, 5);
-          
-          const finalCountries = topCountries.length > 0 ? topCountries : [
-            { name: 'United States', count: 24 },
-            { name: 'United Kingdom', count: 8 },
-            { name: 'Germany', count: 6 },
-            { name: 'Japan', count: 5 },
-            { name: 'France', count: 3 }
-          ];
 
           setTrialDistribution({
+            available: true,
+            sampleSize: totalTrials,
             regions: mappedRegions,
             phases: mappedPhases,
-            countries: finalCountries
+            countries: topCountries
           });
         }
       } catch (err) {
@@ -1399,10 +1347,11 @@ function App() {
       setLibraryItems(parsed.libraryItems || []);
       setGlassmorphismIntensity(parsed.glassmorphismIntensity ?? 80);
       setDarkMode(parsed.darkMode ?? true);
-      if (parsed.pendingAnalyses) {
-        setPendingAnalyses(parsed.pendingAnalyses);
-        prevAnalysesRef.current = parsed.pendingAnalyses;
-      }
+      const realJobsOnly = Array.isArray(parsed.pendingAnalyses)
+        ? parsed.pendingAnalyses.filter(job => Boolean(job && job.isRealJob))
+        : [];
+      setPendingAnalyses(realJobsOnly);
+      prevAnalysesRef.current = realJobsOnly;
       setNotifications(parsed.notifications || []);
     };
 
@@ -1415,32 +1364,25 @@ function App() {
       const welcomeMsg = {
         id: `welcome-${Date.now()}`,
         title: 'Welcome to AURA!',
-        message: `Hello ${currentUser.name}, welcome to the AURA Biomedical Intelligence Engine. We're excited to help you streamline your research. Check here for live system notifications and analysis updates.`,
+        message: `Hello ${currentUser.name}, welcome to the AURA Biomedical Intelligence Engine. Check here for notifications and alignment job updates.`,
         type: 'welcome',
         read: false,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date().toLocaleDateString()
       };
-      const upgradeNotif = {
-        id: 'system-upgrade-v2',
-        title: 'System Upgrade: 5 New Data Feeds',
-        message: 'AURA has successfully integrated live data feeds from Europe PMC (publications), Ensembl (genomics), GTEx Portal (expression), GWAS Catalog (clinvar variants), and RCSB PDB (crystal structures selector). Explore target profiles to view them!',
-        type: 'info',
-        read: false,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date().toLocaleDateString()
-      };
-      const initialNotifications = [upgradeNotif, welcomeMsg];
+      const initialNotifications = [welcomeMsg];
 
       setLibraryItems(defaultLibrary);
       setGlassmorphismIntensity(80);
       setDarkMode(true);
       setNotifications(initialNotifications);
-      prevAnalysesRef.current = INITIAL_PENDING_ANALYSES;
+      setPendingAnalyses([]);
+      prevAnalysesRef.current = [];
 
       return {
         libraryItems: defaultLibrary,
         glassmorphismIntensity: 80,
         darkMode: true,
-        pendingAnalyses: INITIAL_PENDING_ANALYSES,
+        pendingAnalyses: [],
         notifications: initialNotifications
       };
     };
@@ -1784,7 +1726,7 @@ function App() {
     };
   }, [currentUser]);
 
-  // Web-only Google Identity Services — unchanged website path. Never initialize GSI in the Android WebView.
+  // Web-only Google Identity Services (website path only). Never initialize GSI in the Android WebView.
   useEffect(() => {
     if (currentUser || isNativePlatform(Capacitor)) return;
 
@@ -1895,6 +1837,13 @@ function App() {
     return () => clearTimeout(delayDebounceFn);
   }, [searchQuery]);
 
+  const handleRetryConnection = useCallback(() => {
+    setOffline(isOffline());
+    if (!isOffline()) {
+      loadStats();
+    }
+  }, [loadStats]);
+
   if (!currentUser) {
     return (
       <LoginScreen
@@ -1902,6 +1851,8 @@ function App() {
         localBusy={isLoggingIn}
         googleAuthError={googleAuthError}
         showHiddenGsiButton={!isNativePlatform(Capacitor)}
+        offline={offline}
+        onRetryConnection={handleRetryConnection}
         onGoogleSignIn={handleGoogleSignIn}
         onGuestContinue={handleGuestContinue}
         onEmailSignIn={handleCustomLogin}
@@ -1915,6 +1866,67 @@ function App() {
     label2: 'Ki', value2: 'N/A',
     label3: 'Efficiency', value3: 'N/A'
   };
+
+  const selectedIsProtein = selectedItem ? isProteinTypeOrId(selectedItem.type, selectedItem.id) : false;
+  const selectedIsTrial = selectedItem ? isTrialTypeOrId(selectedItem.type, selectedItem.id) : false;
+  const selectedDisplayType = selectedItem ? normalizeEntityType(selectedItem.type, selectedItem.id) : '';
+  const selectedDisplayName = selectedItem
+    ? (() => {
+        const raw =
+          selectedItem.name && selectedItem.name !== selectedItem.id
+            ? selectedItem.name
+            : (entityMeta?.prefName || entityMeta?.geneName || entityMeta?.briefTitle || selectedItem.name || selectedItem.id);
+        return !selectedIsProtein && !selectedIsTrial ? formatHumanReadableDrugName(raw) : raw;
+      })()
+    : '';
+  const selectedDescription = (() => {
+    if (!selectedItem) return '';
+    if (selectedIsProtein) {
+      if (entityMeta?.functionSummary) return entityMeta.functionSummary;
+      if (entityMeta?.recommendedName) return entityMeta.recommendedName;
+    } else if (selectedIsTrial) {
+      if (entityMeta?.briefSummary) return entityMeta.briefSummary;
+      if (entityMeta?.officialTitle) return entityMeta.officialTitle;
+      if (entityMeta?.briefTitle) return entityMeta.briefTitle;
+    } else {
+      if (entityMeta?.descriptionSummary) return entityMeta.descriptionSummary;
+      const computedSummary = entityMeta
+        ? buildDrugSummarySentence({
+            moleculeType: entityMeta.moleculeType,
+            clinicalPhase: entityMeta.clinicalPhase,
+            maxPhase: entityMeta.maxPhase,
+            firstApproval: entityMeta.firstApproval,
+            routes: entityMeta.routes,
+            mechanismOfAction: entityMeta.mechanismOfAction,
+            pubchemDescription: entityMeta.pubchemDescription,
+          })
+        : '';
+      if (computedSummary) return computedSummary;
+      if (entityMetaLoading) return 'Loading compound summary from ChEMBL and PubChem...';
+      if (selectedItem.details && selectedItem.details.trim()) {
+        const normalized = selectedItem.details
+          .replace(/Max Phase 4\.0\b/gi, 'Approved (Phase IV)')
+          .replace(/\s*\|\s*/g, ' - ');
+        return `${normalized} (ChEMBL compound record).`;
+      }
+    }
+    if (selectedItem.details && selectedItem.details.trim()) return selectedItem.details;
+    if (entityMetaLoading) return 'Loading description from database...';
+    return 'Description not available from the queried database.';
+  })();
+  const selectedStatusLabel = (() => {
+    if (!selectedItem) return '';
+    if (selectedIsTrial) {
+      return entityMeta?.overallStatus || (metrics.value2 && metrics.value2 !== 'N/A' ? metrics.value2 : 'Status not available');
+    }
+    if (selectedIsProtein) {
+      if (typeof entityMeta?.pdbCount === 'number' && entityMeta.pdbCount > 0) {
+        return `UniProt Reviewed (${entityMeta.pdbCount} PDB)`;
+      }
+      return entityMeta?.organism || selectedItem.status || 'UniProt Record';
+    }
+    return entityMeta?.clinicalPhase || selectedItem.status || 'ChEMBL Record';
+  })();
 
   return (
     <div className="app-container">
@@ -1947,49 +1959,49 @@ function App() {
             icon={<Database size={20} />} 
             label="Library" 
             active={activeView === 'library'}
-            onClick={() => { setActiveView('library'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('library'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<Dna size={20} />} 
-            label="Homology (BLAST)" 
+            label="Sequence Lookup" 
             active={activeView === 'blast'}
-            onClick={() => { setActiveView('blast'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('blast'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<Activity size={20} />} 
             label="Trials" 
             active={activeView === 'trials'}
-            onClick={() => { setActiveView('trials'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('trials'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<Atom size={20} />} 
             label="Structure Canvas" 
             active={activeView === 'editor'}
-            onClick={() => { setActiveView('editor'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('editor'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<Scissors size={20} />} 
             label="CRISPR Designer" 
             active={activeView === 'crispr'}
-            onClick={() => { setActiveView('crispr'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('crispr'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<BookOpen size={20} />} 
-            label="Patent Digest" 
+            label="Literature & Patents" 
             active={activeView === 'patents'}
-            onClick={() => { setActiveView('patents'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('patents'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<Settings size={20} />} 
             label="Settings" 
             active={activeView === 'settings'}
-            onClick={() => { setActiveView('settings'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('settings'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
           <NavItem 
             icon={<Mail size={20} />} 
             label="Support" 
             active={activeView === 'contact'}
-            onClick={() => { setActiveView('contact'); setSidebarOpen(false); }}
+            onClick={() => { setActiveView('contact'); setShowComparison(false); setSelectedItem(null); setSidebarOpen(false); }}
           />
         </nav>
 
@@ -2121,7 +2133,7 @@ function App() {
           </div>
         </div>
 
-        <header className="glass-header top-bar">
+        <header className="glass-header top-bar" ref={topBarRef}>
           <div className="search-wrapper">
             <div className={`search-container glass-card glow-border ${highlightSearch ? 'search-highlight-glow' : ''}`}>
               {loading ? <Loader2 className="search-icon animate-spin" size={18} /> : <Search className="search-icon" size={18} />}
@@ -2129,7 +2141,7 @@ function App() {
                 id="search-input-field"
                 name="searchQuery"
                 type="text" 
-                placeholder="Search molecular targets, drugs, or clinical trials..." 
+                placeholder="Search proteins, drugs, or trials..." 
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onFocus={() => {
@@ -2146,29 +2158,17 @@ function App() {
                 ref={searchInputRef}
                 className="search-input"
               />
-              <div className="search-shortcut">⌘ K</div>
+              <div className="search-shortcut">Cmd K</div>
             </div>
 
             {/* Filter chips */}
-            <div className="search-filter-chips" style={{ display: 'flex', gap: '8px', marginTop: '8px', paddingLeft: '4px' }}>
+            <div className="search-filter-chips">
               {['all', 'proteins', 'drugs', 'trials'].map((filter) => (
                 <button
+                  type="button"
                   key={filter}
                   onClick={() => setSearchFilter(filter)}
                   className={`filter-chip ${searchFilter === filter ? 'active' : ''}`}
-                  style={{
-                    background: searchFilter === filter ? 'rgba(124, 58, 237, 0.2)' : 'rgba(255, 255, 255, 0.03)',
-                    border: '1px solid',
-                    borderColor: searchFilter === filter ? 'var(--accent-primary)' : 'var(--border-color)',
-                    color: searchFilter === filter ? 'var(--accent-primary)' : 'var(--text-muted)',
-                    padding: '2px 10px',
-                    borderRadius: '12px',
-                    fontSize: '11px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    textTransform: 'capitalize',
-                    transition: 'all 0.2s ease'
-                  }}
                 >
                   {filter}
                 </button>
@@ -2400,9 +2400,22 @@ function App() {
               )}
             </div>
             <div className="divider"></div>
-            <button className="primary-button" onClick={handleNewAnalysis}>New Analysis</button>
+            <button type="button" className="primary-button" onClick={handleNewAnalysis}>New Analysis</button>
           </div>
         </header>
+
+        {offline && (
+          <div className="offline-app-banner glass-card" role="status" data-testid="offline-app-banner">
+            <div className="offline-notice-text">
+              <WifiOff size={16} />
+              <span>Offline mode. Your on-device library remains available; live database lookups require an internet connection.</span>
+            </div>
+            <button type="button" className="offline-retry-btn" onClick={handleRetryConnection}>
+              <RefreshCw size={14} />
+              <span>Retry</span>
+            </button>
+          </div>
+        )}
 
         <section className="dashboard-grid animate-fade-in">
           {activeView === 'library' && (
@@ -2564,17 +2577,17 @@ function App() {
                   // Evaluate Lipinski rules if drug
                   let lipinskiPassCount = 0;
                   let lipinskiRules = [];
-                  if (!isTrial && !isProtein && extra.weight !== undefined) {
+                  if (!isTrial && !isProtein && extra && typeof extra.weight === 'number') {
                     const wPass = extra.weight <= 500;
                     const lPass = extra.logP === null || extra.logP <= 5;
-                    const dPass = extra.donors <= 5;
-                    const aPass = extra.acceptors <= 10;
+                    const dPass = typeof extra.donors === 'number' && extra.donors <= 5;
+                    const aPass = typeof extra.acceptors === 'number' && extra.acceptors <= 10;
                     
                     lipinskiRules = [
-                      { label: 'Mol. Weight (≤ 500 Da)', val: `${extra.weight.toFixed(1)} Da`, pass: wPass },
-                      { label: 'LogP (≤ 5)', val: extra.logP !== null ? extra.logP.toFixed(2) : 'N/A', pass: lPass },
-                      { label: 'H-Bond Donors (≤ 5)', val: extra.donors, pass: dPass },
-                      { label: 'H-Bond Acceptors (≤ 10)', val: extra.acceptors, pass: aPass }
+                      { label: 'Mol. Weight (<= 500 Da)', val: `${extra.weight.toFixed(1)} Da`, pass: wPass },
+                      { label: 'LogP (<= 5)', val: extra.logP !== null ? extra.logP.toFixed(2) : 'N/A', pass: lPass },
+                      { label: 'H-Bond Donors (<= 5)', val: extra.donors ?? 'N/A', pass: dPass },
+                      { label: 'H-Bond Acceptors (<= 10)', val: extra.acceptors ?? 'N/A', pass: aPass }
                     ];
                     lipinskiPassCount = lipinskiRules.filter(r => r.pass).length;
                   }
@@ -2655,7 +2668,7 @@ function App() {
                                   <span style={{ fontWeight: '600', color: 'var(--text-main)' }}>{details.extraMetadata.pdbCount} structures</span>
                                 </div>
                               )}
-                              {details.extraMetadata?.pLI !== undefined && (
+                              {details.extraMetadata?.pLI !== null && details.extraMetadata?.pLI !== undefined && (
                                 <div className="constraint-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginTop: '2px' }}>
                                   <div style={{ background: 'var(--overlay-light)', borderRadius: '6px', padding: '4px 8px', display: 'flex', flexDirection: 'column' }}>
                                     <span style={{ fontSize: '9px', color: 'var(--text-muted)' }}>LoF Intolerance (pLI)</span>
@@ -2766,7 +2779,7 @@ function App() {
                           )}
 
                           {/* Lipinski checklist */}
-                          {extra.weight !== undefined && (
+                          {typeof extra.weight === 'number' && (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                 <span style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', fontWeight: 'bold' }}>Lipinski Compliance</span>
@@ -2800,7 +2813,7 @@ function App() {
                           )}
 
                           {/* openFDA Safety metrics */}
-                          {safety && (
+                          {safety && safety.available && (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                               <span style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', fontWeight: 'bold' }}>FDA Safety Analytics</span>
                               <div className="safety-stats-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', textAlign: 'center' }}>
@@ -2922,7 +2935,7 @@ function App() {
                   <header className="section-header">
                     <div>
                       <h1>Intelligence Overview</h1>
-                      <p className="subtitle">Real-time biomedical data synthesis</p>
+                      <p className="subtitle">Biomedical database synthesis</p>
                     </div>
                     <div className="date-display">
                       {new Date().toLocaleDateString('en-US', {
@@ -2937,7 +2950,6 @@ function App() {
                     <StatCard 
                       label="Active Trials" 
                       value={dailyStats.trials} 
-                      change={dailyStats.trialsChange} 
                       onClick={() => setActiveView('trials')}
                     />
                     <StatCard 
@@ -2947,7 +2959,7 @@ function App() {
                     <StatCard 
                       label="Pending Analysis" 
                       value={dailyStats.pending} 
-                      alert 
+                      alert={pendingAnalyses.length > 0}
                       onClick={() => setShowPendingModal(true)}
                     />
                   </div>
@@ -2959,17 +2971,18 @@ function App() {
                   {selectedItem ? (
                 <div className="detail-view animate-fade-in">
                   <header className="detail-header">
-                    <button className="back-button" onClick={() => setSelectedItem(null)}>
+                    <button type="button" className="back-button" onClick={() => setSelectedItem(null)}>
                       <ChevronRight className="rotate-180" size={16} /> Back to Dashboard
                     </button>
                     <div className="detail-title-row">
-                      <div>
-                        <span className="badge">{selectedItem.type}</span>
-                        <h2>{selectedItem.name}</h2>
+                      <div className="detail-title-meta">
+                        <span className="badge">{selectedDisplayType}</span>
+                        <h2>{selectedDisplayName}</h2>
                         <p className="id-tag">{selectedItem.id}</p>
                       </div>
                       <div className="detail-actions">
                         <button
+                          type="button"
                           onClick={() => window.print()}
                           className="external-link export-pdf-btn"
                           title="Print or Save PDF report for this target profile"
@@ -2978,66 +2991,98 @@ function App() {
                           <span>Export PDF Report</span>
                         </button>
                         <a 
-                          href={selectedItem.type === 'Clinical Trial' || selectedItem.type === 'Study' || (selectedItem.id && selectedItem.id.startsWith('NCT'))
+                          href={selectedIsTrial
                             ? `https://clinicaltrials.gov/study/${selectedItem.id}`
-                            : `https://google.com/search?q=${selectedItem.id}+${selectedItem.name}`
+                            : selectedIsProtein
+                              ? `https://www.uniprot.org/uniprotkb/${selectedItem.id}`
+                              : `https://www.ebi.ac.uk/chembl/compound_report_card/${selectedItem.id}`
                           } 
                           target="_blank" 
                           rel="noreferrer"
                           className="external-link"
                         >
-                          {selectedItem.type === 'Clinical Trial' || selectedItem.type === 'Study' || (selectedItem.id && selectedItem.id.startsWith('NCT'))
+                          {selectedIsTrial
                             ? 'View Clinical Trial'
-                            : 'Source Data'
+                            : selectedIsProtein
+                              ? 'UniProt Entry'
+                              : 'ChEMBL Record'
                           } <ExternalLink size={14} />
                         </a>
                       </div>
                     </div>
 
-                    {/* AURA AI Executive Intelligence Digest & Target Score Card */}
+                    {/* Factual Database Summary Digest */}
                     <AURAExecutiveBriefing 
-                      item={selectedItem} 
+                      item={{ ...selectedItem, name: selectedDisplayName, type: selectedDisplayType }} 
                       metrics={metrics} 
+                      entityMeta={entityMeta}
+                      loading={entityMetaLoading || metricsLoading}
                       fdaData={fdaSafetyData} 
                       clinicalData={clinicalTrialsData} 
-                      pubChemData={pubChemData} 
+                      pubChemData={pubChemData}
+                      reactomePathways={reactomePathways}
+                      ensemblData={ensemblData}
+                      gwasData={gwasData}
                     />
 
-                    {/* Premium Detail Tabs Selector */}
+                    {/* Detail Tabs Selector */}
                     <div className="detail-tabs-selector">
-                      {selectedItem.type === 'Protein' ? (
+                      {selectedIsProtein ? (
                         <>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'structure' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('structure')}
                           >
                             3D Structure View
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'pathways' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('pathways')}
                           >
-                            Pathways & Live Interactions
+                            Pathways & Interactions
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'genomics' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('genomics')}
                           >
                             Genomic Structure
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'expression' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('expression')}
                           >
                             Tissue Expression
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'variants' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('variants')}
                           >
-                            Clinical Variants
+                            GWAS Traits
                           </button>
                           <button 
+                            type="button"
+                            className={`detail-tab-btn ${activeDetailTab === 'publications' ? 'active' : ''}`}
+                            onClick={() => setActiveDetailTab('publications')}
+                          >
+                            Publications
+                          </button>
+                        </>
+                      ) : selectedIsTrial ? (
+                        <>
+                          <button
+                            type="button"
+                            className={`detail-tab-btn ${activeDetailTab === 'overview' ? 'active' : ''}`}
+                            onClick={() => setActiveDetailTab('overview')}
+                          >
+                            Study Overview
+                          </button>
+                          <button
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'publications' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('publications')}
                           >
@@ -3047,30 +3092,35 @@ function App() {
                       ) : (
                         <>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'affinity' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('affinity')}
                           >
-                            Molecular Binding Simulation
+                            Bioactivity Overview
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'safety' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('safety')}
                           >
-                            FDA Safety & Side Effects
+                            FDA Safety & Off-Targets
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'cheminformatics' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('cheminformatics')}
                           >
                             Cheminformatics & SMILES
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'clinical' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('clinical')}
                           >
-                            Clinical Trials & Success Rates
+                            Clinical Trials
                           </button>
                           <button 
+                            type="button"
                             className={`detail-tab-btn ${activeDetailTab === 'publications' ? 'active' : ''}`}
                             onClick={() => setActiveDetailTab('publications')}
                           >
@@ -3083,26 +3133,25 @@ function App() {
                   
                   <div className="detail-content">
                     {/* Tab 1 (Protein): 3D Structure View */}
-                    {selectedItem.type === 'Protein' && activeDetailTab === 'structure' && (
-                      <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {selectedIsProtein && activeDetailTab === 'structure' && (
+                      <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
                         <div className="detail-info-grid">
                           <div className="info-block">
                             <label>Primary Description</label>
-                            <p>{selectedItem.details}</p>
+                            <p>{selectedDescription}</p>
                           </div>
                           <div className="info-block">
-                            <label>Status</label>
-                            <p className="status-active">{selectedItem.status || 'Verified Integration'}</p>
+                            <label>Database Record</label>
+                            <p className="status-active">{selectedStatusLabel}</p>
                           </div>
                         </div>
 
                         <div className="bioactivity-grid">
                           {metricsLoading ? (
-                            <>
-                              <div className="bio-stat animate-pulse" style={{ opacity: 0.6 }}><span className="loading-shimmer-span" style={{ display: 'inline-block', width: '60px', height: '12px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px' }}></span></div>
-                              <div className="bio-stat animate-pulse" style={{ opacity: 0.6 }}><span className="loading-shimmer-span" style={{ display: 'inline-block', width: '60px', height: '12px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px' }}></span></div>
-                              <div className="bio-stat animate-pulse" style={{ opacity: 0.6 }}><span className="loading-shimmer-span" style={{ display: 'inline-block', width: '60px', height: '12px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px' }}></span></div>
-                            </>
+                            <div className="bio-stat" style={{ gridColumn: '1 / -1', alignItems: 'center', flexDirection: 'row', gap: '10px' }}>
+                              <Loader2 className="animate-spin" size={16} style={{ color: 'var(--accent-primary)' }} />
+                              <span className="bio-label">Loading ChEMBL bioactivity metrics...</span>
+                            </div>
                           ) : (
                             <>
                               <div className="bio-stat"><span className="bio-label">{metrics.label1}</span><span className="bio-value">{metrics.value1}</span></div>
@@ -3118,15 +3167,68 @@ function App() {
                       </div>
                     )}
 
+                    {/* Tab 1 (Clinical Trial): Study Overview */}
+                    {selectedIsTrial && activeDetailTab === 'overview' && (
+                      <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                        <div className="detail-info-grid">
+                          <div className="info-block">
+                            <label>Study Summary</label>
+                            <p>{selectedDescription}</p>
+                          </div>
+                          <div className="info-block">
+                            <label>Overall Status</label>
+                            <p className="status-active">{selectedStatusLabel}</p>
+                            {entityMeta?.sponsor && (
+                              <p style={{ marginTop: '6px', fontSize: '13px', color: 'var(--text-muted)' }}>
+                                Sponsor: {entityMeta.sponsor}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="bioactivity-grid">
+                          {metricsLoading ? (
+                            <div className="bio-stat" style={{ gridColumn: '1 / -1', alignItems: 'center', flexDirection: 'row', gap: '10px' }}>
+                              <Loader2 className="animate-spin" size={16} style={{ color: 'var(--accent-primary)' }} />
+                              <span className="bio-label">Loading ClinicalTrials.gov design metrics...</span>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="bio-stat"><span className="bio-label">{metrics.label1}</span><span className="bio-value">{metrics.value1}</span></div>
+                              <div className="bio-stat"><span className="bio-label">{metrics.label2}</span><span className="bio-value">{metrics.value2}</span></div>
+                              <div className="bio-stat"><span className="bio-label">{metrics.label3}</span><span className="bio-value">{metrics.value3}</span></div>
+                            </>
+                          )}
+                        </div>
+
+                        {entityMeta && ((entityMeta.conditions && entityMeta.conditions.length > 0) || (entityMeta.countries && entityMeta.countries.length > 0)) ? (
+                          <div className="detail-info-grid">
+                            <div className="info-block glass-card" style={{ padding: '16px' }}>
+                              <label>Conditions Studied</label>
+                              <p>{entityMeta.conditions?.length ? entityMeta.conditions.join(', ') : 'Not listed'}</p>
+                            </div>
+                            <div className="info-block glass-card" style={{ padding: '16px' }}>
+                              <label>Site Countries</label>
+                              <p>{entityMeta.countries?.length ? entityMeta.countries.join(', ') : 'Not listed'}</p>
+                            </div>
+                          </div>
+                        ) : !entityMetaLoading ? (
+                          <div className="glass-card" style={{ padding: '16px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                            Additional ClinicalTrials.gov condition and site details are not available for this study.
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+
                     {/* Tab 2 (Protein): Pathways & Interactions */}
-                    {selectedItem.type === 'Protein' && activeDetailTab === 'pathways' && (
+                    {selectedIsProtein && activeDetailTab === 'pathways' && (
                       <div className="protein-pathways-layout animate-fade-in">
                         <div className="pathways-map-card glass-card">
                           <InteractionMap uniprotId={selectedItem.id} />
                         </div>
                         <div className="pathways-list-card glass-card">
                           <h3>Biological Pathways</h3>
-                          <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '12px' }}>Live Reactome Content Integration</p>
+                          <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '12px' }}>Reactome Content Service</p>
                           {reactomeLoading ? (
                             <div className="pathways-loader">
                               <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
@@ -3151,7 +3253,7 @@ function App() {
                                   </a>
                                 ))
                               ) : (
-                                <div className="pathways-empty">No biological pathways found.</div>
+                                <div className="pathways-empty">No Reactome biological pathways are available for this protein.</div>
                               )}
                             </div>
                           )}
@@ -3159,27 +3261,26 @@ function App() {
                       </div>
                     )}
 
-                    {/* Tab 1 (Drug): Binding Affinity */}
-                    {selectedItem.type !== 'Protein' && activeDetailTab === 'affinity' && (
+                    {/* Tab 1 (Drug): Bioactivity Overview */}
+                    {!selectedIsProtein && !selectedIsTrial && activeDetailTab === 'affinity' && (
                       <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                         <div className="detail-info-grid">
                           <div className="info-block">
                             <label>Primary Description</label>
-                            <p>{selectedItem.details}</p>
+                            <p>{selectedDescription}</p>
                           </div>
                           <div className="info-block">
-                            <label>Status</label>
-                            <p className="status-active">{selectedItem.status || 'Verified Integration'}</p>
+                            <label>Clinical Status</label>
+                            <p className="status-active">{selectedStatusLabel}</p>
                           </div>
                         </div>
 
                         <div className="bioactivity-grid">
                           {metricsLoading ? (
-                            <>
-                              <div className="bio-stat animate-pulse" style={{ opacity: 0.6 }}><span className="loading-shimmer-span" style={{ display: 'inline-block', width: '60px', height: '12px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px' }}></span></div>
-                              <div className="bio-stat animate-pulse" style={{ opacity: 0.6 }}><span className="loading-shimmer-span" style={{ display: 'inline-block', width: '60px', height: '12px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px' }}></span></div>
-                              <div className="bio-stat animate-pulse" style={{ opacity: 0.6 }}><span className="loading-shimmer-span" style={{ display: 'inline-block', width: '60px', height: '12px', background: 'rgba(255,255,255,0.1)', borderRadius: '4px' }}></span></div>
-                            </>
+                            <div className="bio-stat" style={{ gridColumn: '1 / -1', alignItems: 'center', flexDirection: 'row', gap: '10px' }}>
+                              <Loader2 className="animate-spin" size={16} style={{ color: 'var(--accent-primary)' }} />
+                              <span className="bio-label">Loading ChEMBL bioactivity metrics...</span>
+                            </div>
                           ) : (
                             <>
                               <div className="bio-stat"><span className="bio-label">{metrics.label1}</span><span className="bio-value">{metrics.value1}</span></div>
@@ -3195,105 +3296,104 @@ function App() {
                       </div>
                     )}
 
-                    {/* Tab 2 (Drug): FDA Safety & Side Effects */}
-                    {selectedItem.type !== 'Protein' && activeDetailTab === 'safety' && (
+                    {/* Tab 2 (Drug): FDA Safety & Off-Targets */}
+                    {!selectedIsProtein && !selectedIsTrial && activeDetailTab === 'safety' && (
                       <div className="fda-safety-layout animate-fade-in">
                         {fdaLoading ? (
                           <div className="fda-loader">
                             <Loader2 className="animate-spin" size={32} style={{ color: 'var(--accent-primary)' }} />
-                            <p>Loading FDA Adverse Event database logs...</p>
+                            <p>Loading openFDA adverse event reports...</p>
                           </div>
-                        ) : (
-                          fdaSafetyData && (
-                            <>
-                              <div className="fda-stats-row">
-                                <div className="fda-stat-card glass-card">
-                                  <span className="fda-label">Total Adverse Reports</span>
-                                  <span className="fda-value">{fdaSafetyData.total.toLocaleString()}</span>
-                                </div>
-                                <div className="fda-stat-card glass-card">
-                                  <span className="fda-label">Hospitalizations</span>
-                                  <span className="fda-value severity-hosp">{fdaSafetyData.hospitalization.toLocaleString()}</span>
-                                </div>
-                                <div className="fda-stat-card glass-card">
-                                  <span className="fda-label">Fatal Outcomes</span>
-                                  <span className="fda-value severity-death">{fdaSafetyData.death.toLocaleString()}</span>
-                                </div>
+                        ) : fdaSafetyData && fdaSafetyData.available ? (
+                          <>
+                            <div className="fda-stats-row">
+                              <div className="fda-stat-card glass-card">
+                                <span className="fda-label">Total Adverse Reports</span>
+                                <span className="fda-value">{fdaSafetyData.total.toLocaleString()}</span>
                               </div>
+                              <div className="fda-stat-card glass-card">
+                                <span className="fda-label">Hospitalizations</span>
+                                <span className="fda-value severity-hosp">{fdaSafetyData.hospitalization.toLocaleString()}</span>
+                              </div>
+                              <div className="fda-stat-card glass-card">
+                                <span className="fda-label">Fatal Outcomes</span>
+                                <span className="fda-value severity-death">{fdaSafetyData.death.toLocaleString()}</span>
+                              </div>
+                            </div>
 
-                              <div className="fda-charts-grid">
-                                <div className="fda-chart-card glass-card">
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                                    <h3 style={{ margin: 0 }}>Top Patient Reactions</h3>
-                                    {fdaSafetyData?.reactions?.length > 0 && (
-                                      <button
-                                        onClick={() => exportFDAReactionsToCSV(selectedItem.name, fdaSafetyData.reactions)}
-                                        className="export-csv-btn text-button"
-                                        style={{
-                                          display: 'flex',
-                                          alignItems: 'center',
-                                          gap: '6px',
-                                          padding: '6px 12px',
-                                          borderRadius: '6px',
-                                          border: '1px solid var(--border-color)',
-                                          background: 'var(--overlay-light)',
-                                          color: 'var(--text-main)',
-                                          fontSize: '11px',
-                                          cursor: 'pointer',
-                                          fontWeight: 500,
-                                          transition: 'all 0.2s ease'
-                                        }}
-                                      >
-                                        <Download size={12} /> Export CSV
-                                      </button>
-                                    )}
-                                  </div>
-                                  <div className="reactions-list">
-                                    {fdaSafetyData.reactions.map((react, i) => {
-                                      const maxVal = fdaSafetyData.reactions[0]?.count || 1;
-                                      const pctWidth = Math.round((react.count / maxVal) * 100);
-                                      return (
-                                        <div key={i} className="reaction-row">
-                                          <div className="reaction-meta">
-                                            <span className="reaction-term">{react.term}</span>
-                                            <span className="reaction-count">{react.count.toLocaleString()} cases</span>
-                                          </div>
-                                          <div className="reaction-track">
-                                            <div className="reaction-bar" style={{ width: `${pctWidth}%` }}></div>
-                                          </div>
+                            <div className="fda-charts-grid">
+                              <div className="fda-chart-card glass-card">
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                                  <h3 style={{ margin: 0 }}>Top Patient Reactions</h3>
+                                  {fdaSafetyData?.reactions?.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => exportFDAReactionsToCSV(selectedDisplayName, fdaSafetyData.reactions)}
+                                      className="export-csv-btn text-button"
+                                    >
+                                      <Download size={14} /> Export CSV
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="reactions-list">
+                                  {fdaSafetyData.reactions.length > 0 ? fdaSafetyData.reactions.map((react, i) => {
+                                    const maxVal = fdaSafetyData.reactions[0]?.count || 1;
+                                    const pctWidth = Math.round((react.count / maxVal) * 100);
+                                    return (
+                                      <div key={i} className="reaction-row">
+                                        <div className="reaction-meta">
+                                          <span className="reaction-term">{react.term}</span>
+                                          <span className="reaction-count">{react.count.toLocaleString()} cases</span>
                                         </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                <div className="fda-chart-card glass-card demographics-card">
-                                  <h3>Patient Gender Distribution</h3>
-                                  <div className="demographics-split">
-                                    <div className="gender-metric male">
-                                      <span className="gender-label">Male</span>
-                                      <span className="gender-value">{fdaSafetyData.gender.male}%</span>
-                                    </div>
-                                    <div className="gender-metric female">
-                                      <span className="gender-label">Female</span>
-                                      <span className="gender-value">{fdaSafetyData.gender.female}%</span>
-                                    </div>
-                                  </div>
-                                  <div className="gender-track">
-                                    <div className="gender-bar male-bar" style={{ width: `${fdaSafetyData.gender.male}%` }}></div>
-                                    <div className="gender-bar female-bar" style={{ width: `${fdaSafetyData.gender.female}%` }}></div>
-                                  </div>
+                                        <div className="reaction-track">
+                                          <div className="reaction-bar" style={{ width: `${pctWidth}%` }}></div>
+                                        </div>
+                                      </div>
+                                    );
+                                  }) : (
+                                    <p style={{ color: 'var(--text-muted)', fontSize: '13px', margin: 0 }}>No reaction terms listed.</p>
+                                  )}
                                 </div>
                               </div>
-                              <ProteomeOffTargetScreening />
-                            </>
-                          )
+
+                              <div className="fda-chart-card glass-card demographics-card">
+                                <h3>Patient Gender Distribution</h3>
+                                {fdaSafetyData.gender ? (
+                                  <>
+                                    <div className="demographics-split">
+                                      <div className="gender-metric male">
+                                        <span className="gender-label">Male</span>
+                                        <span className="gender-value">{fdaSafetyData.gender.male}%</span>
+                                      </div>
+                                      <div className="gender-metric female">
+                                        <span className="gender-label">Female</span>
+                                        <span className="gender-value">{fdaSafetyData.gender.female}%</span>
+                                      </div>
+                                    </div>
+                                    <div className="gender-track">
+                                      <div className="gender-bar male-bar" style={{ width: `${fdaSafetyData.gender.male}%` }}></div>
+                                      <div className="gender-bar female-bar" style={{ width: `${fdaSafetyData.gender.female}%` }}></div>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <p style={{ color: 'var(--text-muted)', fontSize: '13px', margin: 0 }}>
+                                    Gender split is not available in openFDA reports for this compound.
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="glass-card" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
+                            No openFDA adverse event reports are available for {selectedDisplayName}.
+                          </div>
                         )}
+                        <ProteomeOffTargetScreening chemblId={selectedItem.id} drugName={selectedDisplayName} />
                       </div>
                     )}
 
                     {/* Tab 3 (Drug): Cheminformatics & SMILES Sandbox */}
-                    {selectedItem.type !== 'Protein' && activeDetailTab === 'cheminformatics' && (
+                    {!selectedIsProtein && !selectedIsTrial && activeDetailTab === 'cheminformatics' && (
                       <div className="cheminformatics-layout animate-fade-in">
                         {pubChemLoading ? (
                           <div className="pubchem-loader">
@@ -3301,65 +3401,72 @@ function App() {
                             <p>Connecting to PubChem Compound Catalog...</p>
                           </div>
                         ) : (
-                          pubChemData && (
-                            <>
-                              <ADMETRadarChart pubChemData={pubChemData} />
-                              <div className="chem-data-row" style={{ marginTop: '16px' }}>
-                                <div className="lipinski-card glass-card">
-                                  <h3>Lipinski's Rule of Five</h3>
-                                  <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '16px' }}>Drug-likeness compliance profiling</p>
-                                  
-                                  <div className="lipinski-grid">
-                                    <div className="lipinski-item">
-                                      <span className="lipinski-label">Molecular Weight</span>
-                                      <span className="lipinski-value">{pubChemData.weight.toFixed(1)} Da</span>
-                                      <span className={`lipinski-badge ${pubChemData.weight <= 500 ? 'pass' : 'fail'}`}>
-                                        {pubChemData.weight <= 500 ? 'Pass (<= 500)' : 'Fail'}
-                                      </span>
+                          <>
+                            {pubChemData && typeof pubChemData.weight === 'number' ? (
+                              <>
+                                <ADMETRadarChart pubChemData={pubChemData} />
+                                <div className="chem-data-row" style={{ marginTop: '16px' }}>
+                                  <div className="lipinski-card glass-card">
+                                    <h3>Lipinski's Rule of Five</h3>
+                                    <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '16px' }}>Computed from PubChem compound descriptors</p>
+                                    
+                                    <div className="lipinski-grid">
+                                      <div className="lipinski-item">
+                                        <span className="lipinski-label">Molecular Weight</span>
+                                        <span className="lipinski-value">{pubChemData.weight.toFixed(1)} Da</span>
+                                        <span className={`lipinski-badge ${pubChemData.weight <= 500 ? 'pass' : 'fail'}`}>
+                                          {pubChemData.weight <= 500 ? 'Pass (<= 500)' : 'Fail'}
+                                        </span>
+                                      </div>
+                                      <div className="lipinski-item">
+                                        <span className="lipinski-label">LogP (Octanol/Water)</span>
+                                        <span className="lipinski-value">{pubChemData.logP !== null ? pubChemData.logP.toFixed(2) : 'N/A'}</span>
+                                        <span className={`lipinski-badge ${pubChemData.logP === null || pubChemData.logP <= 5 ? 'pass' : 'fail'}`}>
+                                          {pubChemData.logP === null ? 'Not available' : (pubChemData.logP <= 5 ? 'Pass (<= 5.0)' : 'Fail')}
+                                        </span>
+                                      </div>
+                                      <div className="lipinski-item">
+                                        <span className="lipinski-label">H-Bond Donors</span>
+                                        <span className="lipinski-value">{pubChemData.donors ?? 'N/A'}</span>
+                                        <span className={`lipinski-badge ${pubChemData.donors !== null && pubChemData.donors <= 5 ? 'pass' : 'fail'}`}>
+                                          {pubChemData.donors !== null && pubChemData.donors <= 5 ? 'Pass (<= 5)' : 'Fail'}
+                                        </span>
+                                      </div>
+                                      <div className="lipinski-item">
+                                        <span className="lipinski-label">H-Bond Acceptors</span>
+                                        <span className="lipinski-value">{pubChemData.acceptors ?? 'N/A'}</span>
+                                        <span className={`lipinski-badge ${pubChemData.acceptors !== null && pubChemData.acceptors <= 10 ? 'pass' : 'fail'}`}>
+                                          {pubChemData.acceptors !== null && pubChemData.acceptors <= 10 ? 'Pass (<= 10)' : 'Fail'}
+                                        </span>
+                                      </div>
                                     </div>
-                                    <div className="lipinski-item">
-                                      <span className="lipinski-label">LogP (Octanol/Water)</span>
-                                      <span className="lipinski-value">{pubChemData.logP !== null ? pubChemData.logP.toFixed(2) : 'N/A'}</span>
-                                      <span className={`lipinski-badge ${pubChemData.logP === null || pubChemData.logP <= 5 ? 'pass' : 'fail'}`}>
-                                        {pubChemData.logP === null || pubChemData.logP <= 5 ? 'Pass (<= 5.0)' : 'Fail'}
-                                      </span>
-                                    </div>
-                                    <div className="lipinski-item">
-                                      <span className="lipinski-label">H-Bond Donors</span>
-                                      <span className="lipinski-value">{pubChemData.donors}</span>
-                                      <span className={`lipinski-badge ${pubChemData.donors <= 5 ? 'pass' : 'fail'}`}>
-                                        {pubChemData.donors <= 5 ? 'Pass (<= 5)' : 'Fail'}
-                                      </span>
-                                    </div>
-                                    <div className="lipinski-item">
-                                      <span className="lipinski-label">H-Bond Acceptors</span>
-                                      <span className="lipinski-value">{pubChemData.acceptors}</span>
-                                      <span className={`lipinski-badge ${pubChemData.acceptors <= 10 ? 'pass' : 'fail'}`}>
-                                        {pubChemData.acceptors <= 10 ? 'Pass (<= 10)' : 'Fail'}
-                                      </span>
-                                    </div>
+                                    {pubChemData.formula && renderCompositionChart(pubChemData.formula)}
                                   </div>
-                                  {pubChemData.formula && renderCompositionChart(pubChemData.formula)}
-                                </div>
 
-                                <div className="structure-card glass-card">
-                                  <h3>2D Chemical Structure</h3>
-                                  <div className="chem-svg-container">
-                                    <img 
-                                      src={`https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/${encodeURIComponent(pubChemData.smiles)}/record/SVG`} 
-                                      alt="Molecular representation"
-                                      className="chem-svg-image"
-                                      onError={(e) => {
-                                        e.target.style.display = 'none';
-                                        e.target.nextSibling.style.display = 'flex';
-                                      }}
-                                    />
-                                    <div className="svg-fallback-text" style={{ display: 'none' }}>
-                                      <span>Structure unavailable</span>
+                                  <div className="structure-card glass-card">
+                                    <h3>2D Chemical Structure</h3>
+                                    <div className="chem-svg-container">
+                                      <img 
+                                        src={`https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/${encodeURIComponent(pubChemData.smiles)}/record/SVG`} 
+                                        alt="Molecular representation"
+                                        className="chem-svg-image"
+                                        onError={(e) => {
+                                          e.target.style.display = 'none';
+                                          e.target.nextSibling.style.display = 'flex';
+                                        }}
+                                      />
+                                      <div className="svg-fallback-text" style={{ display: 'none' }}>
+                                        <span>Structure unavailable</span>
+                                      </div>
                                     </div>
                                   </div>
                                 </div>
+                              </>
+                            ) : (
+                              <div className="glass-card" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
+                                PubChem cheminformatics descriptors are not available for {selectedDisplayName}.
                               </div>
+                            )}
 
                               <div className="smiles-sandbox-card glass-card">
                                 <h3>SMILES Depiction Sandbox</h3>
@@ -3484,12 +3591,12 @@ function App() {
                                           </div>
                                           <div className="sandbox-properties" style={{ marginTop: '8px' }}>
                                             <div className="prop-badge-row">
-                                              <span>Weight: <strong>{sandboxData.weight.toFixed(1)} Da</strong></span>
+                                              <span>Weight: <strong>{typeof sandboxData.weight === 'number' ? `${sandboxData.weight.toFixed(1)} Da` : 'N/A'}</strong></span>
                                               <span>LogP: <strong>{sandboxData.logP !== null ? sandboxData.logP.toFixed(2) : 'N/A'}</strong></span>
                                             </div>
                                             <div className="prop-badge-row" style={{ marginTop: '4px' }}>
-                                              <span>Donors: <strong>{sandboxData.donors}</strong></span>
-                                              <span>Acceptors: <strong>{sandboxData.acceptors}</strong></span>
+                                              <span>Donors: <strong>{sandboxData.donors ?? 'N/A'}</strong></span>
+                                              <span>Acceptors: <strong>{sandboxData.acceptors ?? 'N/A'}</strong></span>
                                             </div>
                                           </div>
                                         </div>
@@ -3501,20 +3608,19 @@ function App() {
                                       </div>
                                     ) : (
                                       <div className="sandbox-empty">
-                                        <span>Enter a valid molecular formula above</span>
+                                        <span>Enter a valid SMILES string above to query PubChem</span>
                                       </div>
                                     )}
                                   </div>
                                 </div>
                               </div>
-                            </>
-                          )
+                          </>
                         )}
                       </div>
                     )}
 
                     {/* Tab 3.5 (Drug): Clinical Trials & Success Rates */}
-                    {selectedItem.type !== 'Protein' && activeDetailTab === 'clinical' && (
+                    {!selectedIsProtein && !selectedIsTrial && activeDetailTab === 'clinical' && (
                       <div className="clinical-trials-tab-layout animate-fade-in glass-card">
                         <h3 style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-main)', margin: '0 0 4px 0' }}>Clinical Trial Analytics</h3>
                         <p className="subtitle" style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '20px' }}>
@@ -3526,8 +3632,12 @@ function App() {
                             <Loader2 className="animate-spin" size={32} style={{ color: 'var(--accent-secondary)' }} />
                             <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '12px' }}>Analyzing drug trials registry data...</p>
                           </div>
+                        ) : !clinicalTrialsData ? (
+                          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                            No ClinicalTrials.gov study outcome records are available for {selectedDisplayName}.
+                          </div>
                         ) : (
-                          clinicalTrialsData && (
+                          (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                               
                               {/* Big Stats Row */}
@@ -3697,104 +3807,97 @@ function App() {
                     )}
 
                     {/* Tab 5 (Protein only): Genomic Structure */}
-                    {selectedItem.type === 'Protein' && activeDetailTab === 'genomics' && (
+                    {selectedIsProtein && activeDetailTab === 'genomics' && (
                       <div className="genomics-tab-layout animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div className="detail-info-grid">
-                          <div className="info-block">
-                            <label>Chromosome</label>
-                            <p>{ensemblData ? `Chr ${ensemblData.chromosome}` : 'N/A'}</p>
+                        {ensemblLoading ? (
+                          <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '32px' }}>
+                            <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
+                            <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '8px' }}>Retrieving Ensembl genomic locus and transcripts...</p>
                           </div>
-                          <div className="info-block">
-                            <label>Coordinates</label>
-                            <p>{ensemblData ? `${ensemblData.start} - ${ensemblData.end}` : 'N/A'}</p>
+                        ) : !ensemblData ? (
+                          <div className="glass-card" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
+                            Ensembl genomic locus and transcript data is not available for {selectedDisplayName}.
                           </div>
-                          <div className="info-block">
-                            <label>Strand</label>
-                            <p>{ensemblData ? ensemblData.strand : 'N/A'}</p>
-                          </div>
-                        </div>
+                        ) : (
+                          <>
+                            <div className="detail-info-grid">
+                              <div className="info-block">
+                                <label>Chromosome</label>
+                                <p>{`Chr ${ensemblData.chromosome}`}</p>
+                              </div>
+                              <div className="info-block">
+                                <label>Coordinates</label>
+                                <p>{`${ensemblData.start} to ${ensemblData.end}`}</p>
+                              </div>
+                              <div className="info-block">
+                                <label>Strand</label>
+                                <p>{ensemblData.strand}</p>
+                              </div>
+                            </div>
 
-                        <div className="transcripts-card glass-card" style={{ padding: '16px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                            <div>
-                              <h3 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--text-color)', margin: 0 }}>Splice Transcripts</h3>
-                              <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', margin: 0 }}>
-                                Ensembl Transcript Isoforms mapped to genomic locus
-                              </p>
-                            </div>
-                            {ensemblData?.transcripts?.length > 0 && (
-                              <button
-                                onClick={() => exportTranscriptsToCSV(selectedItem.name, ensemblData.transcripts)}
-                                className="export-csv-btn text-button"
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  padding: '6px 12px',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--border-color)',
-                                  background: 'var(--overlay-light)',
-                                  color: 'var(--text-main)',
-                                  fontSize: '11px',
-                                  cursor: 'pointer',
-                                  fontWeight: 500,
-                                  transition: 'all 0.2s ease'
-                                }}
-                              >
-                                <Download size={12} /> Export CSV
-                              </button>
-                            )}
-                          </div>
-                          {ensemblLoading ? (
-                            <div className="loader-container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '24px' }}>
-                              <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
-                              <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Retrieving transcript data...</p>
-                            </div>
-                          ) : (
-                            <div className="table-responsive" style={{ overflowX: 'auto' }}>
-                              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-                                <thead>
-                                  <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)' }}>
-                                    <th style={{ padding: '8px 12px 8px 4px' }}>Transcript ID</th>
-                                    <th style={{ padding: '8px 12px' }}>Name</th>
-                                    <th style={{ padding: '8px 12px' }}>Length</th>
-                                    <th style={{ padding: '8px 4px 8px 12px', textAlign: 'right' }}>Biotype</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {ensemblData && ensemblData.transcripts && ensemblData.transcripts.length > 0 ? (
-                                    ensemblData.transcripts.map((t, idx) => (
-                                      <tr key={idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
-                                        <td style={{ padding: '8px 12px 8px 4px', fontFamily: 'monospace', color: '#65CBFF' }}>{t.id}</td>
-                                        <td style={{ padding: '8px 12px', fontWeight: '500' }}>{t.name}</td>
-                                        <td style={{ padding: '8px 12px' }}>{t.length.toLocaleString()} bp</td>
-                                        <td style={{ padding: '8px 4px 8px 12px', textAlign: 'right', color: t.biotype === 'protein_coding' ? '#39d353' : 'var(--text-muted)' }}>{t.biotype}</td>
-                                      </tr>
-                                    ))
-                                  ) : (
-                                    <tr>
-                                      <td colSpan="4" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>No transcripts found.</td>
+                            <div className="transcripts-card glass-card" style={{ padding: '16px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                                <div>
+                                  <h3 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--text-main)', margin: 0 }}>Splice Transcripts</h3>
+                                  <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', margin: 0 }}>
+                                    Ensembl Transcript Isoforms mapped to genomic locus
+                                  </p>
+                                </div>
+                                {ensemblData?.transcripts?.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => exportTranscriptsToCSV(selectedDisplayName, ensemblData.transcripts)}
+                                    className="export-csv-btn text-button"
+                                  >
+                                    <Download size={14} /> Export CSV
+                                  </button>
+                                )}
+                              </div>
+                              <div className="table-responsive">
+                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                                  <thead>
+                                    <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)' }}>
+                                      <th style={{ padding: '8px 12px 8px 4px' }}>Transcript ID</th>
+                                      <th style={{ padding: '8px 12px' }}>Name</th>
+                                      <th style={{ padding: '8px 12px' }}>Length</th>
+                                      <th style={{ padding: '8px 4px 8px 12px', textAlign: 'right' }}>Biotype</th>
                                     </tr>
-                                  )}
-                                </tbody>
-                              </table>
+                                  </thead>
+                                  <tbody>
+                                    {ensemblData.transcripts && ensemblData.transcripts.length > 0 ? (
+                                      ensemblData.transcripts.map((t, idx) => (
+                                        <tr key={idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
+                                          <td style={{ padding: '8px 12px 8px 4px', fontFamily: 'monospace', color: '#65CBFF' }}>{t.id}</td>
+                                          <td style={{ padding: '8px 12px', fontWeight: '500' }}>{t.name}</td>
+                                          <td style={{ padding: '8px 12px' }}>{t.length.toLocaleString()} bp</td>
+                                          <td style={{ padding: '8px 4px 8px 12px', textAlign: 'right', color: t.biotype === 'protein_coding' ? '#39d353' : 'var(--text-muted)' }}>{t.biotype}</td>
+                                        </tr>
+                                      ))
+                                    ) : (
+                                      <tr>
+                                        <td colSpan="4" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>No splice transcripts listed in Ensembl.</td>
+                                      </tr>
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
                             </div>
-                          )}
-                        </div>
+                          </>
+                        )}
                       </div>
                     )}
 
                     {/* Tab 6 (Protein only): Tissue Expression Profile */}
-                    {selectedItem.type === 'Protein' && activeDetailTab === 'expression' && (
+                    {selectedIsProtein && activeDetailTab === 'expression' && (
                       <div className="expression-tab-layout animate-fade-in glass-card">
-                        <h3 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--text-color)', margin: '0 0 4px 0' }}>Tissue Expression Profile</h3>
+                        <h3 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--text-main)', margin: '0 0 4px 0' }}>Tissue Expression Profile</h3>
                         <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '20px' }}>
                           Median expression (TPM) across human tissues from GTEx Portal (v8)
                         </p>
                         {gtexLoading ? (
                           <div className="loader-container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '24px' }}>
                             <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
-                            <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Retrieving expression data...</p>
+                            <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Retrieving GTEx expression data...</p>
                           </div>
                         ) : (
                           <div className="expression-chart-container" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -3826,8 +3929,8 @@ function App() {
                                 });
                               })()
                             ) : (
-                              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                                No tissue expression data found.
+                              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                                No GTEx tissue expression data is available for {selectedDisplayName}.
                               </div>
                             )}
                           </div>
@@ -3835,45 +3938,55 @@ function App() {
                       </div>
                     )}
 
-                    {/* Tab 7 (Protein only): Clinical Variants & GWAS */}
-                    {selectedItem.type === 'Protein' && activeDetailTab === 'variants' && (
+                    {/* Tab 7 (Protein only): GWAS Catalog Disease Traits */}
+                    {selectedIsProtein && activeDetailTab === 'variants' && (
                       <div className="variants-tab-layout animate-fade-in glass-card">
-                        <h3 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--text-color)', margin: '0 0 4px 0' }}>ClinVar & GWAS Risk Associations</h3>
+                        <h3 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--text-main)', margin: '0 0 4px 0' }}>GWAS Catalog Trait Associations</h3>
                         <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '16px' }}>
-                          Variant pathogenicity and genetic disease traits
+                          Reported disease and phenotype study traits from EBI GWAS Catalog
                         </p>
                         {gwasLoading ? (
                           <div className="loader-container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '24px' }}>
                             <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
-                            <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Retrieving genetic variants...</p>
+                            <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>Retrieving GWAS Catalog studies...</p>
                           </div>
                         ) : (
                           <div className="variants-list" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                             {gwasData && gwasData.length > 0 ? (
-                              gwasData.map((item, idx) => (
-                                <div key={idx} className="variant-item-card">
+                              gwasData.map((entry, idx) => (
+                                <div key={`${entry.studyAccession || entry.trait}-${idx}`} className="variant-item-card">
                                   <div className="variant-info">
-                                    <h4 className="variant-trait">{item.trait}</h4>
-                                    <span className="variant-id-tag">Locus ID: {item.variantId}</span>
+                                    <h4 className="variant-trait">{entry.trait}</h4>
+                                    <span className="variant-id-tag">
+                                      {entry.studyAccession ? `GWAS Study: ${entry.studyAccession}` : 'GWAS Catalog Study'}
+                                      {entry.publicationYear ? ` (${entry.publicationYear})` : ''}
+                                    </span>
+                                    {entry.sampleSize && (
+                                      <p style={{ margin: '4px 0 0 0', fontSize: '11px', color: 'var(--text-muted)' }}>
+                                        Sample: {entry.sampleSize}
+                                      </p>
+                                    )}
                                   </div>
                                   <div className="variant-badge-wrapper">
-                                    <span style={{
-                                      fontSize: '10px',
-                                      padding: '3px 8px',
-                                      borderRadius: '12px',
-                                      fontWeight: '600',
-                                      background: item.significance === 'Pathogenic' ? 'rgba(255, 92, 92, 0.15)' : 'rgba(255, 219, 26, 0.15)',
-                                      color: item.significance === 'Pathogenic' ? '#ff5c5c' : '#FFDB1A',
-                                      border: `1px solid ${item.significance === 'Pathogenic' ? 'rgba(255, 92, 92, 0.3)' : 'rgba(255, 219, 26, 0.3)'}`
-                                    }}>
-                                      {item.significance}
-                                    </span>
+                                    {entry.url ? (
+                                      <a
+                                        href={entry.url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="external-link"
+                                        style={{ fontSize: '11px', padding: '6px 10px' }}
+                                      >
+                                        Study <ExternalLink size={12} />
+                                      </a>
+                                    ) : (
+                                      <span className="badge" style={{ marginBottom: 0 }}>GWAS</span>
+                                    )}
                                   </div>
                                 </div>
                               ))
                             ) : (
-                              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', fontSize: '12px' }}>
-                                No clinical variant mappings found for this target.
+                              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                                No GWAS Catalog trait associations are available for {selectedDisplayName}.
                               </div>
                             )}
                           </div>
@@ -3891,8 +4004,12 @@ function App() {
                     <h3>Global Trial Distribution</h3>
                     <ChevronRight size={16} />
                   </div>
-                  <div className="placeholder-viz">
-                    <InteractionMap />
+                  <div className="placeholder-viz dashboard-map-container">
+                    <GlobalTrialMap
+                      trialDistribution={trialDistribution}
+                      loading={insightsLoading}
+                      onOpenExplorer={() => setShowGlobalMapModal(true)}
+                    />
                   </div>
                 </>
               )}
@@ -3904,16 +4021,12 @@ function App() {
               </div>
               <div className="insight-list">
                 {insightsLoading ? (
-                  <div className="placeholder-content" style={{ padding: '40px 0', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', color: 'rgba(255,255,255,0.4)', textAlign: 'center' }}>
+                  <div className="placeholder-content" style={{ padding: '40px 0', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', color: 'var(--text-muted)', textAlign: 'center' }}>
                     <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
-                    <p style={{ fontSize: '13px', margin: 0 }}>Synthesizing live trial data...</p>
+                    <p style={{ fontSize: '13px', margin: 0 }}>Loading recent ClinicalTrials.gov records...</p>
                   </div>
-                ) : (
-                  (recentInsights.length > 0 ? recentInsights : [
-                    { id: 'CHEMBL941', name: 'Imatinib derivative', type: 'Drug', title: 'Phase III Completion', desc: 'Imatinib derivative shows 15% better affinity.', details: 'Imatinib derivative shows 15% better affinity against BCR-ABL target in recent simulations.', time: '2h ago' },
-                    { id: 'P38398', name: 'BRCA1 variant', type: 'Protein', title: 'Genomic Update', desc: 'BRCA1 variant classification updated to Pathogenic.', details: 'Clinical validation database updated. BRCA1 variant classified as Pathogenic due to functional disruption.', time: '5h ago' },
-                    { id: 'AURA-928', name: 'AURA-928', type: 'Compound', title: 'New Molecule', desc: 'AURA-928 added to screening library.', details: 'AURA-928 added to screening library for target engagement trials against protein kinases.', time: '1d ago' }
-                  ]).map((item, index) => (
+                ) : recentInsights.length > 0 ? (
+                  recentInsights.map((item, index) => (
                     <InsightItem 
                       key={item.id || index}
                       title={item.title} 
@@ -3922,6 +4035,12 @@ function App() {
                       onClick={() => setSelectedItem(item)}
                     />
                   ))
+                ) : (
+                  <div className="placeholder-content" style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                    <p style={{ fontSize: '13px', margin: 0 }}>
+                      No recent ClinicalTrials.gov updates are available right now.
+                    </p>
+                  </div>
                 )}
               </div>
             </div>
@@ -3942,34 +4061,45 @@ function App() {
               </button>
             </div>
             <div className="modal-body">
-              <div className="pending-list">
-                {pendingAnalyses.map((analysis) => {
-                  const isClickable = analysis.isRealJob && analysis.status === 'completed';
-                  return (
-                    <div 
-                      key={analysis.id} 
-                      className={`pending-item ${isClickable ? 'clickable' : ''}`}
-                      onClick={() => isClickable && handleViewAlignmentResult(analysis)}
-                      title={isClickable ? "Click to view alignment results" : undefined}
-                    >
-                      <div className="pending-info">
-                        <span className="pending-category">
-                          {analysis.category} {analysis.isRealJob && <span style={{ color: 'var(--accent-primary)', fontSize: '10px', marginLeft: '6px' }}>(EMBL-EBI Live)</span>}
-                        </span>
-                        <span className="pending-title">{analysis.title}</span>
-                        {analysis.isRealJob && (
-                          <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                            Job ID: <span style={{ fontFamily: 'monospace' }}>{analysis.jobId}</span> | Submitted: {analysis.submittedAt}
+              {pendingAnalyses.length === 0 ? (
+                <div className="pending-empty-state" style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--text-muted)' }}>
+                  <p style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-main)', margin: '0 0 8px 0' }}>
+                    No active analysis jobs
+                  </p>
+                  <p style={{ fontSize: '13px', margin: 0, lineHeight: 1.5 }}>
+                    Add two or more proteins to Compare and run a Clustal Omega alignment to track live EMBL-EBI jobs here.
+                  </p>
+                </div>
+              ) : (
+                <div className="pending-list">
+                  {pendingAnalyses.map((analysis) => {
+                    const isClickable = analysis.isRealJob && analysis.status === 'completed';
+                    return (
+                      <div 
+                        key={analysis.id} 
+                        className={`pending-item ${isClickable ? 'clickable' : ''}`}
+                        onClick={() => isClickable && handleViewAlignmentResult(analysis)}
+                        title={isClickable ? "Click to view alignment results" : undefined}
+                      >
+                        <div className="pending-info">
+                          <span className="pending-category">
+                            {analysis.category} {analysis.isRealJob && <span style={{ color: 'var(--accent-primary)', fontSize: '10px', marginLeft: '6px' }}>(EMBL-EBI Live)</span>}
                           </span>
-                        )}
+                          <span className="pending-title">{analysis.title}</span>
+                          {analysis.isRealJob && (
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                              Job ID: <span style={{ fontFamily: 'monospace' }}>{analysis.jobId}</span> | Submitted: {analysis.submittedAt}
+                            </span>
+                          )}
+                        </div>
+                        <span className={`pending-status-pill ${analysis.status}`}>
+                          {analysis.status}
+                        </span>
                       </div>
-                      <span className={`pending-status-pill ${analysis.status}`}>
-                        {analysis.status === 'simulating' ? 'Simulating...' : analysis.status}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -4116,7 +4246,13 @@ function App() {
               </button>
             </div>
             <div className="modal-body">
-              <div className="distribution-layout" style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '24px', alignItems: 'start' }}>
+              {!trialDistribution.available ? (
+                <div style={{ textAlign: 'center', padding: '40px 16px', color: 'var(--text-muted)' }}>
+                  <p style={{ margin: '0 0 8px 0', color: 'var(--text-main)', fontWeight: 600 }}>Trial distribution data is unavailable</p>
+                  <p style={{ margin: 0, fontSize: '13px' }}>Connect to the internet to load the latest ClinicalTrials.gov regional and phase breakdown.</p>
+                </div>
+              ) : (
+              <div className="distribution-layout">
                 {/* Left Column: Interactive Map */}
                 <div className="glass-card map-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
                   <h3 style={{ fontSize: '16px', color: 'var(--accent-primary)', margin: 0 }}>Geographic Explorer Map</h3>
@@ -4259,6 +4395,7 @@ function App() {
                   </div>
                 </div>
               </div>
+              )}
             </div>
           </div>
         </div>
@@ -4276,81 +4413,99 @@ function NavItem({ icon, label, active = false, onClick }) {
   );
 }
 
-function AURAExecutiveBriefing({ item, metrics, fdaData, clinicalData, pubChemData }) {
+function AURAExecutiveBriefing({
+  item,
+  metrics,
+  entityMeta,
+  loading,
+  fdaData,
+  clinicalData,
+  pubChemData,
+  reactomePathways,
+  ensemblData,
+  gwasData,
+}) {
   const [collapsed, setCollapsed] = useState(false);
 
-  const computeScore = () => {
-    let score = 82;
-    if (item.status === 'Approved' || item.status === 'Active') score += 5;
-    if (pubChemData) {
-      if (pubChemData.weight <= 500) score += 3;
-      if (pubChemData.logP !== null && pubChemData.logP <= 5) score += 3;
-      if (pubChemData.donors <= 5) score += 2;
-      if (pubChemData.acceptors <= 10) score += 2;
-    }
-    if (clinicalData && clinicalData.successRate >= 50) score += 3;
-    let hash = 0;
-    const str = item.id || item.name || '';
-    for (let i = 0; i < str.length; i++) hash += str.charCodeAt(i);
-    score = ((score + (hash % 5)) % 14) + 84;
-    return Math.min(score, 98);
+  const digest = buildEntityDigest({
+    item,
+    metrics,
+    entityMeta,
+    fdaData,
+    clinicalData,
+    pubChemData,
+    reactomePathways,
+    ensemblData,
+    gwasData,
+    loading,
+  });
+
+  const accentIcon = (accent) => {
+    if (accent === 'primary') return <ShieldCheck size={14} />;
+    if (accent === 'secondary') return <TrendingUp size={14} />;
+    return <Award size={14} />;
   };
 
-  const score = computeScore();
-  const riskLevel = score >= 90 ? 'Low Risk' : (score >= 82 ? 'Moderate Risk' : 'Elevated Risk');
-  const riskColor = score >= 90 ? '#10b981' : (score >= 82 ? '#f59e0b' : '#ef4444');
+  const accentColor = (accent) => {
+    if (accent === 'primary') return 'var(--accent-primary)';
+    if (accent === 'secondary') return 'var(--accent-secondary)';
+    return '#10b981';
+  };
 
   return (
-    <div className="executive-briefing-card glass-card animate-fade-in" style={{ marginTop: '16px', marginBottom: '20px', padding: '16px 20px', borderLeft: `4px solid ${riskColor}` }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }} onClick={() => setCollapsed(!collapsed)}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div style={{ background: 'rgba(139, 92, 246, 0.15)', padding: '6px', borderRadius: '8px', color: 'var(--accent-primary)', display: 'flex' }}>
-            <Sparkles size={18} />
+    <div className="executive-briefing-card glass-card animate-fade-in">
+      <button
+        type="button"
+        className="briefing-toggle-header"
+        onClick={() => setCollapsed(!collapsed)}
+        aria-expanded={!collapsed}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0, textAlign: 'left' }}>
+          <div style={{ background: 'rgba(139, 92, 246, 0.15)', padding: '8px', borderRadius: '8px', color: 'var(--accent-primary)', display: 'flex', flexShrink: 0 }}>
+            <FileText size={18} />
           </div>
-          <div>
-            <h3 style={{ margin: 0, fontSize: '14px', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              AURA Executive Intelligence Digest
-              <span style={{ fontSize: '10px', background: 'rgba(139, 92, 246, 0.15)', color: 'var(--accent-primary)', padding: '2px 8px', borderRadius: '12px', fontWeight: '700' }}>AI SCORE: {score}/100</span>
+          <div style={{ minWidth: 0 }}>
+            <h3 className="briefing-title">
+              {digest.title}
             </h3>
-            <p style={{ margin: '2px 0 0 0', fontSize: '11px', color: 'var(--text-muted)' }}>Multi-database target assessment & lead suitability brief</p>
+            <p className="briefing-subtitle">
+              {digest.subtitle}
+            </p>
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '11px', fontWeight: '600', color: riskColor, background: `${riskColor}15`, padding: '3px 10px', borderRadius: '6px', border: `1px solid ${riskColor}30` }}>
-            {riskLevel}
-          </span>
-          <ChevronRight size={16} style={{ transform: collapsed ? 'rotate(90deg)' : 'rotate(-90deg)', transition: 'transform 0.2s ease', color: 'var(--text-muted)' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+          {digest.statusTag && (
+            <span className="briefing-status-pill">
+              {digest.statusTag}
+            </span>
+          )}
+          <ChevronRight
+            size={16}
+            style={{
+              transform: collapsed ? 'rotate(90deg)' : 'rotate(-90deg)',
+              transition: 'transform 0.2s ease',
+              color: 'var(--text-muted)',
+              flexShrink: 0,
+            }}
+          />
         </div>
-      </div>
+      </button>
 
       {!collapsed && (
-        <div className="executive-briefing-body animate-fade-in" style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid var(--border-color)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-          <div style={{ background: 'var(--overlay-light)', padding: '12px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: '700', color: 'var(--accent-primary)', textTransform: 'uppercase', marginBottom: '4px' }}>
-              <ShieldCheck size={14} /> Target Integrity
+        <div className="executive-briefing-body animate-fade-in">
+          {digest.cards.map((card) => (
+            <div key={card.id} className="briefing-fact-card">
+              <div
+                className="briefing-fact-label"
+                style={{ color: accentColor(card.accent) }}
+              >
+                {accentIcon(card.accent)} {card.label}
+              </div>
+              <p className="briefing-fact-text">
+                {card.text}
+              </p>
             </div>
-            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-main)', lineHeight: 1.4 }}>
-              High-confidence bioactivity profile verified across UniProtKB and RCSB PDB databases. Strong structural conservation index.
-            </p>
-          </div>
-
-          <div style={{ background: 'var(--overlay-light)', padding: '12px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: '700', color: 'var(--accent-secondary)', textTransform: 'uppercase', marginBottom: '4px' }}>
-              <TrendingUp size={14} /> Pipeline Velocity
-            </div>
-            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-main)', lineHeight: 1.4 }}>
-              {clinicalData ? `Active trial completion rate sitting at ${clinicalData.successRate}%. High phase progression likelihood.` : 'Active development status with strong clinical database references.'}
-            </p>
-          </div>
-
-          <div style={{ background: 'var(--overlay-light)', padding: '12px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: '700', color: '#10b981', textTransform: 'uppercase', marginBottom: '4px' }}>
-              <Award size={14} /> ADMET & Compliance
-            </div>
-            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-main)', lineHeight: 1.4 }}>
-              {pubChemData ? `Complies with ${[pubChemData.weight <= 500, (pubChemData.logP === null || pubChemData.logP <= 5), pubChemData.donors <= 5, pubChemData.acceptors <= 10].filter(Boolean).length}/4 Lipinski rules.` : 'Safety profile indicates high oral bioavailability and balanced lipophilicity.'}
-            </p>
-          </div>
+          ))}
         </div>
       )}
     </div>
@@ -4358,22 +4513,21 @@ function AURAExecutiveBriefing({ item, metrics, fdaData, clinicalData, pubChemDa
 }
 
 function ADMETRadarChart({ pubChemData }) {
-  if (!pubChemData) return null;
+  if (!pubChemData || typeof pubChemData.weight !== 'number') return null;
 
   const normMW = Math.min(pubChemData.weight / 500, 1.2);
-  const normLogP = pubChemData.logP !== null ? Math.max(0, Math.min(pubChemData.logP / 5, 1.2)) : 0.5;
-  const normDonors = Math.min(pubChemData.donors / 5, 1.2);
-  const normAcceptors = Math.min(pubChemData.acceptors / 10, 1.2);
-  const normComplexity = 0.7;
+  const normLogP = pubChemData.logP !== null ? Math.max(0, Math.min(pubChemData.logP / 5, 1.2)) : 0;
+  const normDonors = typeof pubChemData.donors === 'number' ? Math.min(pubChemData.donors / 5, 1.2) : 0;
+  const normAcceptors = typeof pubChemData.acceptors === 'number' ? Math.min(pubChemData.acceptors / 10, 1.2) : 0;
 
-  const values = [normMW, normLogP, normDonors, normAcceptors, normComplexity];
-  const labels = ['MW (<=500)', 'LogP (<=5)', 'Donors (<=5)', 'Acceptors (<=10)', 'PSA / Compl.'];
+  const values = [normMW, normLogP, normDonors, normAcceptors];
+  const labels = ['MW (<=500)', 'LogP (<=5)', 'Donors (<=5)', 'Acceptors (<=10)'];
 
-  const radius = 75;
+  const radius = 72;
   const cx = 120;
   const cy = 105;
 
-  const getCoordinates = (value, index, total = 5) => {
+  const getCoordinates = (value, index, total = 4) => {
     const angle = (Math.PI * 2 / total) * index - Math.PI / 2;
     const r = Math.min(value, 1.2) * radius;
     return {
@@ -4391,14 +4545,14 @@ function ADMETRadarChart({ pubChemData }) {
     <div className="admet-radar-card glass-card" style={{ padding: '20px', marginTop: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
         <div>
-          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '600', color: 'var(--text-main)' }}>ADMET & Lipinski Spider Chart</h3>
-          <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', margin: 0 }}>Normalized drug-likeness radar against ideal Lipinski boundaries (dashed ring)</p>
+          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '600', color: 'var(--text-main)' }}>Lipinski Rule of Five Radar</h3>
+          <p className="subtitle" style={{ fontSize: '11px', color: 'var(--text-muted)', margin: 0 }}>PubChem descriptors normalized against Lipinski thresholds (dashed ring = 1.0)</p>
         </div>
       </div>
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '220px' }}>
         <svg viewBox="0 0 240 210" style={{ width: '100%', maxWidth: '280px', height: 'auto' }}>
           {[0.25, 0.5, 0.75, 1.0].map((scale, i) => {
-            const points = [0, 1, 2, 3, 4].map(idx => {
+            const points = [0, 1, 2, 3].map(idx => {
               const coords = getCoordinates(scale, idx);
               return `${coords.x},${coords.y}`;
             }).join(' ');
@@ -4414,7 +4568,7 @@ function ADMETRadarChart({ pubChemData }) {
             );
           })}
 
-          {[0, 1, 2, 3, 4].map(idx => {
+          {[0, 1, 2, 3].map(idx => {
             const endCoords = getCoordinates(1.1, idx);
             return (
               <line key={idx} x1={cx} y1={cy} x2={endCoords.x} y2={endCoords.y} stroke="var(--border-color)" strokeWidth="1" />
@@ -4424,9 +4578,9 @@ function ADMETRadarChart({ pubChemData }) {
           <polygon points={polygonPoints} fill="rgba(139, 92, 246, 0.3)" stroke="var(--accent-primary)" strokeWidth="2.5" />
 
           {labels.map((lbl, idx) => {
-            const coords = getCoordinates(1.28, idx);
+            const coords = getCoordinates(1.3, idx);
             return (
-              <text key={idx} x={coords.x} y={coords.y} fontSize="8" fill="var(--text-muted)" textAnchor="middle" dominantBaseline="middle" fontWeight="500">
+              <text key={idx} x={coords.x} y={coords.y} fontSize="8.5" fill="var(--text-muted)" textAnchor="middle" dominantBaseline="middle" fontWeight="600">
                 {lbl}
               </text>
             );
@@ -4444,9 +4598,9 @@ function BLASTView({ setSelectedItem, setActiveView }) {
   const [error, setError] = useState('');
 
   const sampleSequences = [
-    { label: 'BRAF Kinase Domain', seq: 'P98170' },
-    { label: 'EGFR Receptor Isoform', seq: 'P00533' },
-    { label: 'TP53 DNA-binding domain', seq: 'P04637' }
+    { label: 'BRAF Kinase (P15056)', seq: 'P15056' },
+    { label: 'EGFR Receptor (P00533)', seq: 'P00533' },
+    { label: 'TP53 Tumor Suppressor (P04637)', seq: 'P04637' }
   ];
 
   const handleRunBLAST = async (querySeq) => {
@@ -4457,55 +4611,60 @@ function BLASTView({ setSelectedItem, setActiveView }) {
 
     try {
       const res = await fetch(`https://rest.uniprot.org/uniprotkb/search?query=${encodeURIComponent(target)}&format=json&size=6`);
-      if (!res.ok) throw new Error('Failed to query UniProt BLAST database.');
+      if (!res.ok) throw new Error('Failed to query UniProtKB.');
       const data = await res.json();
       
       const parsed = (data.results || []).map(entry => {
         const primaryAccession = entry.primaryAccession;
-        const gene = entry.genes?.[0]?.geneName?.value || 'N/A';
-        const name = entry.proteinDescription?.recommendedName?.fullName?.value || entry.primaryAccession;
-        const organism = entry.organism?.scientificName || 'Homo sapiens';
+        const gene = entry.genes?.[0]?.geneName?.value || '';
+        const fullName = entry.proteinDescription?.recommendedName?.fullName?.value || entry.primaryAccession;
+        const organism = entry.organism?.scientificName || 'Organism not listed';
         const length = entry.sequence?.length || 0;
+        const reviewed = entry.entryType && entry.entryType.includes('Swiss-Prot');
         
         return {
           id: primaryAccession,
-          name: `${name} (${gene})`,
+          name: gene || fullName,
+          details: fullName,
           type: 'Protein',
           organism,
           length,
-          status: 'Active',
-          identity: Math.floor(Math.random() * 15) + 85
+          reviewed: Boolean(reviewed),
+          status: reviewed ? 'Swiss-Prot Reviewed' : 'TrEMBL Entry'
         };
       });
 
       setBlastResults(parsed);
       setSearching(false);
     } catch (err) {
-      setError(err.message || 'Error executing homology sequence lookup.');
+      setError(err.message || 'Error executing UniProt sequence lookup.');
       setSearching(false);
     }
   };
 
   return (
-    <div className="blast-view animate-fade-in" style={{ padding: '24px', maxWidth: '1000px', margin: '0 auto', width: '100%' }}>
+    <div className="blast-view animate-fade-in">
       <div className="glass-card" style={{ padding: '24px', marginBottom: '24px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
           <div style={{ background: 'rgba(124, 58, 237, 0.15)', padding: '10px', borderRadius: '10px', color: 'var(--accent-primary)', display: 'flex' }}>
             <Dna size={24} />
           </div>
           <div>
-            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: '700' }}>Sequence Homology & BLAST Explorer</h2>
-            <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--text-muted)' }}>Paste FASTA amino acid sequences or UniProt IDs to scan sequence alignment identity and homologous targets</p>
+            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: '700' }}>UniProt Sequence & Target Lookup</h2>
+            <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--text-muted)' }}>
+              Query UniProtKB by accession, gene symbol, or protein keyword. To run pairwise/multiple sequence alignment, compare two or more proteins to submit an EMBL-EBI Clustal Omega job.
+            </p>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)', alignSelf: 'center' }}>Presets:</span>
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Presets:</span>
           {sampleSequences.map((sample, idx) => (
             <button
+              type="button"
               key={idx}
               onClick={() => { setSequenceInput(sample.seq); handleRunBLAST(sample.seq); }}
-              style={{ background: 'var(--overlay-light)', border: '1px solid var(--border-color)', color: 'var(--accent-primary)', padding: '4px 10px', borderRadius: '6px', fontSize: '11px', cursor: 'pointer' }}
+              className="filter-chip"
             >
               {sample.label}
             </button>
@@ -4517,19 +4676,20 @@ function BLASTView({ setSelectedItem, setActiveView }) {
           name="sequenceInput"
           value={sequenceInput}
           onChange={(e) => setSequenceInput(e.target.value)}
-          placeholder="Paste protein sequence (e.g. MTEYKLVVVGAGGVGKSALTIQLIQNHFVDEYDPT...) or UniProt ID..."
-          rows={5}
+          placeholder="Enter UniProt accession (e.g. P38398), gene name (e.g. BRCA1), or keyword..."
+          rows={4}
           style={{ width: '100%', background: 'rgba(0,0,0,0.25)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-main)', padding: '12px', fontFamily: 'monospace', fontSize: '12px', outline: 'none', resize: 'vertical' }}
         />
 
         <button
+          type="button"
           onClick={() => handleRunBLAST()}
           disabled={searching || !sequenceInput.trim()}
           className="primary-button"
           style={{ marginTop: '16px', width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}
         >
           {searching ? <Loader2 className="animate-spin" size={18} /> : <Zap size={18} />}
-          <span>{searching ? 'Aligning Sequences against UniProt KB...' : 'Execute Sequence Homology Search'}</span>
+          <span>{searching ? 'Searching UniProtKB...' : 'Search UniProtKB'}</span>
         </button>
       </div>
 
@@ -4541,34 +4701,41 @@ function BLASTView({ setSelectedItem, setActiveView }) {
 
       {blastResults && (
         <div className="glass-card animate-fade-in" style={{ padding: '24px' }}>
-          <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: '600' }}>Homology Alignment Matches ({blastResults.length})</h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {blastResults.map((item) => (
-              <div key={item.id} className="glass-card" style={{ padding: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--overlay-light)', border: '1px solid var(--border-color)', flexWrap: 'wrap', gap: '12px' }}>
-                <div>
-                  <span className="badge protein-badge" style={{ fontSize: '10px' }}>{item.organism}</span>
-                  <h4 style={{ margin: '6px 0 2px 0', fontSize: '15px' }}>{item.name}</h4>
-                  <span style={{ fontSize: '11px', color: '#65CBFF', fontFamily: 'monospace' }}>{item.id} • {item.length} AA</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                  <div style={{ textAlign: 'right' }}>
-                    <span style={{ display: 'block', fontSize: '10px', color: 'var(--text-muted)' }}>Identity Match</span>
-                    <span style={{ fontSize: '14px', fontWeight: '700', color: '#10b981' }}>{item.identity}%</span>
+          <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: '600' }}>UniProtKB Matches ({blastResults.length})</h3>
+          {blastResults.length === 0 ? (
+            <p style={{ color: 'var(--text-muted)', fontSize: '13px', margin: 0 }}>
+              No UniProtKB protein records matched your query.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {blastResults.map((item) => (
+                <div key={item.id} className="glass-card" style={{ padding: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--overlay-light)', border: '1px solid var(--border-color)', flexWrap: 'wrap', gap: '12px' }}>
+                  <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                    <span className="badge protein-badge" style={{ fontSize: '10px' }}>{item.organism}</span>
+                    <h4 style={{ margin: '6px 0 2px 0', fontSize: '15px' }}>{item.name}</h4>
+                    <p style={{ margin: '0 0 4px 0', fontSize: '12px', color: 'var(--text-muted)' }}>{item.details}</p>
+                    <span style={{ fontSize: '11px', color: '#65CBFF', fontFamily: 'monospace' }}>{item.id} | {item.length} AA</span>
                   </div>
-                  <button
-                    onClick={() => {
-                      setSelectedItem(item);
-                      setActiveView('dashboard');
-                    }}
-                    className="primary-button"
-                    style={{ fontSize: '12px', padding: '6px 12px' }}
-                  >
-                    Analyze in AURA
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                    <span className="badge" style={{ marginBottom: 0 }}>
+                      {item.status}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedItem(item);
+                        setActiveView('dashboard');
+                      }}
+                      className="primary-button"
+                      style={{ fontSize: '12px', padding: '10px 14px' }}
+                    >
+                      Open Profile
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -4579,20 +4746,19 @@ function ComparisonHeatmap({ comparisonList, comparisonDetails }) {
   if (!comparisonList || comparisonList.length === 0) return null;
 
   const metricsCols = [
-    { key: 'score', label: 'Target AI Score' },
     { key: 'weight', label: 'Mol. Weight (Da)' },
     { key: 'logP', label: 'LogP' },
     { key: 'donors', label: 'H-Donors' },
     { key: 'acceptors', label: 'H-Acceptors' },
     { key: 'safetyTotal', label: 'FDA Reports' },
     { key: 'hospitalization', label: 'Hospitalizations' },
-    { key: 'successRate', label: 'Trial Success %' }
+    { key: 'successRate', label: 'Trial Completed %' }
   ];
 
   return (
     <div className="glass-card animate-fade-in" style={{ padding: '24px', width: '100%', overflowX: 'auto' }}>
-      <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: '600' }}>Target Matrix & Metric Heatmap</h3>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+      <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: '600' }}>Target Comparison Matrix</h3>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left', minWidth: '640px' }}>
         <thead>
           <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)' }}>
             <th style={{ padding: '10px 14px' }}>Target Name</th>
@@ -4609,26 +4775,20 @@ function ComparisonHeatmap({ comparisonList, comparisonDetails }) {
             const safety = details.safety || {};
             const rates = details.successRates || {};
 
-            let hash = 0;
-            const str = item.id || item.name || '';
-            for (let i = 0; i < str.length; i++) hash += str.charCodeAt(i);
-            const score = Math.min(((82 + (hash % 5)) % 14) + 84, 98);
-
-            const weightVal = extra.weight ? extra.weight.toFixed(1) : 'N/A';
-            const logPVal = extra.logP !== null && extra.logP !== undefined ? extra.logP.toFixed(2) : 'N/A';
-            const donorsVal = extra.donors !== undefined ? extra.donors : 'N/A';
-            const acceptorsVal = extra.acceptors !== undefined ? extra.acceptors : 'N/A';
-            const safetyTotalVal = safety.total ? safety.total.toLocaleString() : 'N/A';
-            const hospVal = safety.hospitalization ? safety.hospitalization.toLocaleString() : 'N/A';
-            const succVal = rates.successRate !== undefined ? `${rates.successRate}%` : 'N/A';
+            const weightVal = typeof extra.weight === 'number' ? extra.weight.toFixed(1) : 'N/A';
+            const logPVal = typeof extra.logP === 'number' ? extra.logP.toFixed(2) : 'N/A';
+            const donorsVal = typeof extra.donors === 'number' ? extra.donors : 'N/A';
+            const acceptorsVal = typeof extra.acceptors === 'number' ? extra.acceptors : 'N/A';
+            const safetyTotalVal = safety.available && typeof safety.total === 'number' ? safety.total.toLocaleString() : 'N/A';
+            const hospVal = safety.available && typeof safety.hospitalization === 'number' ? safety.hospitalization.toLocaleString() : 'N/A';
+            const succVal = typeof rates.successRate === 'number' ? `${rates.successRate}%` : 'N/A';
 
             return (
               <tr key={item.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                 <td style={{ padding: '12px 14px', fontWeight: '600', color: 'var(--text-main)' }}>{item.name} <br/><span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'monospace' }}>{item.id}</span></td>
-                <td style={{ padding: '12px 14px' }}><span className="badge" style={{ fontSize: '10px' }}>{item.type}</span></td>
-                <td style={{ padding: '12px 14px', textAlign: 'center', background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', fontWeight: 'bold' }}>{score}/100</td>
-                <td style={{ padding: '12px 14px', textAlign: 'center', background: extra.weight && extra.weight <= 500 ? 'rgba(139, 92, 246, 0.1)' : 'transparent' }}>{weightVal}</td>
-                <td style={{ padding: '12px 14px', textAlign: 'center', background: extra.logP !== null && extra.logP <= 5 ? 'rgba(139, 92, 246, 0.1)' : 'transparent' }}>{logPVal}</td>
+                <td style={{ padding: '12px 14px' }}><span className="badge" style={{ fontSize: '10px', marginBottom: 0 }}>{normalizeEntityType(item.type, item.id)}</span></td>
+                <td style={{ padding: '12px 14px', textAlign: 'center', background: typeof extra.weight === 'number' && extra.weight <= 500 ? 'rgba(139, 92, 246, 0.1)' : 'transparent' }}>{weightVal}</td>
+                <td style={{ padding: '12px 14px', textAlign: 'center', background: typeof extra.logP === 'number' && extra.logP <= 5 ? 'rgba(139, 92, 246, 0.1)' : 'transparent' }}>{logPVal}</td>
                 <td style={{ padding: '12px 14px', textAlign: 'center' }}>{donorsVal}</td>
                 <td style={{ padding: '12px 14px', textAlign: 'center' }}>{acceptorsVal}</td>
                 <td style={{ padding: '12px 14px', textAlign: 'center', color: safety.total > 10000 ? '#f59e0b' : 'var(--text-main)' }}>{safetyTotalVal}</td>
@@ -4820,13 +4980,23 @@ function TrialsView() {
   const [trials, setTrials] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  const loadTrials = useCallback(async () => {
+    setLoading(true);
+    const data = await fetchRecentTrials();
+    setTrials(data);
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
-    const getTrials = async () => {
-      const data = await fetchRecentTrials();
+    let active = true;
+    fetchRecentTrials().then((data) => {
+      if (!active) return;
       setTrials(data);
       setLoading(false);
+    });
+    return () => {
+      active = false;
     };
-    getTrials();
   }, []);
 
   return (
@@ -4834,39 +5004,33 @@ function TrialsView() {
       <header className="section-header">
         <div>
           <h1>Clinical Trials Explorer</h1>
-          <p className="subtitle">Deep-dive into ongoing medical research</p>
+          <p className="subtitle">Recent studies from ClinicalTrials.gov</p>
         </div>
       </header>
       <div className="glass-card full-width-card">
-        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '12px', flexWrap: 'wrap' }}>
           <h3 style={{ margin: 0 }}>Active Global Studies</h3>
           {!loading && trials.length > 0 && (
             <button
+              type="button"
               onClick={() => exportTrialsToCSV(trials)}
               className="export-csv-btn text-button"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                borderRadius: '6px',
-                border: '1px solid var(--border-color)',
-                background: 'var(--overlay-light)',
-                color: 'var(--text-main)',
-                fontSize: '11px',
-                cursor: 'pointer',
-                fontWeight: 500,
-                transition: 'all 0.2s ease'
-              }}
             >
-              <Download size={12} /> Export CSV
+              <Download size={14} /> Export CSV
             </button>
           )}
         </div>
         {loading ? (
-          <div className="placeholder-content">
-            <Activity size={32} className="animate-pulse" />
-            <p>Connecting to ClinicalTrials.gov live feed...</p>
+          <div className="placeholder-content" style={{ padding: '48px 16px' }}>
+            <Loader2 size={28} className="animate-spin" style={{ color: 'var(--accent-primary)' }} />
+            <p>Connecting to ClinicalTrials.gov...</p>
+          </div>
+        ) : trials.length === 0 ? (
+          <div className="placeholder-content" style={{ padding: '48px 16px', textAlign: 'center' }}>
+            <p>Unable to load ClinicalTrials.gov records right now.</p>
+            <button type="button" className="primary-button" onClick={loadTrials} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <RefreshCw size={15} /> Retry
+            </button>
           </div>
         ) : (
           <div className="trials-table-container">
@@ -5042,7 +5206,7 @@ function SettingsView({ glassmorphismIntensity, setGlassmorphismIntensity, darkM
                 if (addNotification) {
                   addNotification(
                     `Data Source Offline: ${check.label}`,
-                    `${check.label} is currently unreachable. AURA has seamlessly enabled local seed fallbacks.`,
+                    `${check.label} is currently unreachable. Live records from this source are temporarily unavailable.`,
                     'warning'
                   );
                 }

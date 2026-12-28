@@ -11,6 +11,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 20px;
 }
 
@@ -54,15 +56,17 @@
 .target-buttons {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .target-btn {
-  padding: 6px 14px;
-  border-radius: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 10px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--text-primary);
-  font-size: 12px;
+  color: var(--text-main);
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -77,7 +81,7 @@
 
 .guides-results-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 16px;
 }
 
@@ -89,12 +93,15 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .guide-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .guide-pos {
@@ -161,11 +168,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: rgba(0, 0, 0, 0.4);
   padding: 6px 10px;
   border-radius: 6px;
   font-family: monospace;
   color: #a78bfa;
+  overflow-x: auto;
+}
+
+.oligo-row code {
+  word-break: break-all;
 }
 
 .copy-oligo-btn {
@@ -173,4 +186,45 @@
   border: none;
   color: #ffffff;
   cursor: pointer;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+
+@media (min-width: 3200px) {
+  .crispr-designer-container {
+    padding: 40px;
+  }
+  .crispr-header h3 {
+    font-size: 32px;
+  }
+  .crispr-header .subtitle,
+  .select-label {
+    font-size: 22px;
+  }
+  .target-btn {
+    min-height: 68px;
+    padding: 14px 26px;
+    font-size: 22px;
+  }
+  .guides-results-grid {
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    gap: 24px;
+  }
+  .guide-card {
+    padding: 26px;
+  }
+  .guide-pos,
+  .seq-line {
+    font-size: 21px;
+  }
+  .score-pill,
+  .gc-info,
+  .oligo-box {
+    font-size: 18px;
+  }
 }

@@ -13,15 +13,55 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>aura-biomedical-engine</title>
-    <!-- 3Dmol.js molecular visualizer dependencies -->
-    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-    <script src="https://3dmol.org/build/3Dmol-min.js"></script>
-    <!-- Google Identity Services -->
+    <title>AURA Biomedical</title>
+    <!-- Google Identity Services (optional, never blocks offline guest mode) -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <style>
+      body {
+        margin: 0;
+        background: #0a0a0c;
+        color: #f8fafc;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        var shown = false;
+        function renderOfflineFallback() {
+          if (shown || window.__AURA_BOOTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          shown = true;
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 50% -20%, #1e1b4b 0%, #0a0a0c 100%);box-sizing:border-box;">' +
+            '<main style="width:100%;max-width:440px;padding:32px;border-radius:16px;background:rgba(22,22,26,0.9);border:1px solid rgba(255,255,255,0.12);text-align:center;box-shadow:0 12px 40px rgba(0,0,0,0.45);">' +
+            '<h1 style="margin:0 0 10px 0;font-size:22px;color:#f8fafc;">AURA Biomedical is Offline</h1>' +
+            '<p style="margin:0 0 24px 0;font-size:14px;line-height:1.5;color:#94a3b8;">The application shell could not finish loading while offline. Reconnect to the network and tap Retry.</p>' +
+            '<button type="button" onclick="window.location.reload()" style="min-height:44px;padding:12px 24px;border-radius:10px;border:none;background:#8b5cf6;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;">Retry</button>' +
+            '</main></div>';
+        }
+        window.addEventListener(
+          'error',
+          function (evt) {
+            var target = evt && evt.target;
+            if (target && target.tagName === 'SCRIPT' && target.src && target.src.indexOf('/assets/') !== -1) {
+              renderOfflineFallback();
+            }
+          },
+          true
+        );
+        window.addEventListener('load', function () {
+          setTimeout(function () {
+            if (!window.__AURA_BOOTED__) {
+              renderOfflineFallback();
+            }
+          }, 2500);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

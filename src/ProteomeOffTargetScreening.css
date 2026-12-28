@@ -11,6 +11,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 20px;
 }
 
@@ -39,7 +41,7 @@
 
 .offtarget-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 16px;
 }
 
@@ -107,4 +109,26 @@
   color: #cbd5e1;
   margin: 0;
   line-height: 1.4;
+}
+
+
+@media (min-width: 3200px) {
+  .offtarget-container {
+    padding: 36px;
+  }
+  .offtarget-header h3 {
+    font-size: 30px;
+  }
+  .offtarget-header .subtitle,
+  .note-text,
+  .affinity-box {
+    font-size: 20px;
+  }
+  .target-title {
+    font-size: 24px;
+  }
+  .gene-tag,
+  .risk-badge {
+    font-size: 18px;
+  }
 }

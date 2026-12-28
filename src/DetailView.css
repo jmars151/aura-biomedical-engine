@@ -1,19 +1,29 @@
 .detail-view {
-  padding: 32px;
+  padding: 28px;
   display: flex;
   flex-direction: column;
   gap: 24px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.detail-header {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .back-button {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 12px 8px 4px;
   background: transparent;
   border: none;
   color: var(--text-muted);
-  font-size: 13px;
-  margin-bottom: 16px;
+  font-size: 14px;
+  font-weight: 500;
+  margin-bottom: 12px;
 }
 
 .back-button:hover {
@@ -28,44 +38,585 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.detail-title-meta {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.detail-title-meta h2 {
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .badge {
-  background: rgba(139, 92, 246, 0.15);
+  background: rgba(139, 92, 246, 0.16);
   color: var(--accent-primary);
-  padding: 4px 10px;
-  border-radius: 6px;
+  padding: 5px 12px;
+  border-radius: 8px;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   display: inline-block;
   margin-bottom: 8px;
+  max-width: 100%;
 }
 
 .id-tag {
   font-family: monospace;
   color: var(--text-muted);
   font-size: 14px;
+  word-break: break-all;
 }
 
 .external-link {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  min-height: 44px;
   color: var(--accent-secondary);
   font-size: 13px;
+  font-weight: 500;
   text-decoration: none;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: rgba(6, 182, 212, 0.05);
-  border: 1px solid rgba(6, 182, 212, 0.1);
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(6, 182, 212, 0.08);
+  border: 1px solid rgba(6, 182, 212, 0.2);
 }
 
 .detail-content {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 24px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Factual Executive Briefing Card */
+.executive-briefing-card {
+  margin-top: 16px;
+  margin-bottom: 20px;
+  padding: 16px 20px;
+  border-left: 4px solid var(--accent-primary);
+}
+
+.briefing-toggle-header {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
+.briefing-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.briefing-subtitle {
+  margin: 2px 0 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.briefing-status-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-secondary);
+  background: rgba(6, 182, 212, 0.12);
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(6, 182, 212, 0.3);
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.executive-briefing-body {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+
+.briefing-fact-card {
+  background: var(--overlay-light);
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.briefing-fact-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+
+.briefing-fact-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-main);
+  line-height: 1.5;
+}
+
+/* Studio-Lit 3D Protein Viewer */
+.protein-3d-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.protein-3d-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  width: 100%;
+  max-width: 100%;
+}
+
+.protein-3d-controls-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.protein-3d-mode-group,
+.protein-3d-utility-group,
+.protein-3d-conformer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.viewer-mode-btn,
+.viewer-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--overlay-light);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.viewer-mode-btn:hover,
+.viewer-chip-btn:hover {
+  background: var(--overlay-medium);
+  color: var(--text-main);
+}
+
+.viewer-mode-btn.active {
+  background: rgba(139, 92, 246, 0.22);
+  border-color: var(--accent-primary);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.viewer-chip-btn.active {
+  background: rgba(6, 182, 212, 0.18);
+  border-color: var(--accent-secondary);
+  color: var(--accent-secondary);
+  font-weight: 600;
+}
+
+.viewer-select {
+  min-height: 44px;
+  max-width: 100%;
+  background: var(--overlay-light);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--text-main);
+  padding: 8px 12px;
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.viewer-select option {
+  background: #14141c;
+  color: #f8fafc;
+}
+
+.viewer-select-overlay {
+  border-color: rgba(236, 72, 153, 0.6);
+  color: #f472b6;
+}
+
+/* Overlay toggle: a role="switch" pill button; the whole pill is the >= 44px tap target */
+.viewer-overlay-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--overlay-light);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-family: inherit;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.viewer-overlay-toggle:hover {
+  background: var(--overlay-medium);
+  color: var(--text-main);
+}
+
+.viewer-overlay-toggle.is-active {
+  border-color: rgba(236, 72, 153, 0.6);
+  background: rgba(236, 72, 153, 0.12);
+  color: #f472b6;
+}
+
+.viewer-overlay-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--overlay-heavy);
+  border: 1px solid var(--border-color);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.viewer-overlay-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.viewer-overlay-toggle.is-active .viewer-overlay-switch {
+  background: rgba(236, 72, 153, 0.45);
+  border-color: rgba(236, 72, 153, 0.7);
+}
+
+.viewer-overlay-toggle.is-active .viewer-overlay-switch-knob {
+  transform: translateX(14px);
+  background: #ffffff;
+}
+
+.viewer-overlay-toggle:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.protein-3d-viewport {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: clamp(280px, 46vh, 460px);
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(139, 92, 246, 0.24);
+  background: var(--studio-stage-bg);
+  box-shadow:
+    inset 0 24px 60px rgba(99, 102, 241, 0.14),
+    inset 0 -30px 60px rgba(0, 0, 0, 0.45),
+    0 14px 36px rgba(0, 0, 0, 0.35);
+}
+
+.studio-rim-light {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 22% 18%, rgba(56, 189, 248, 0.16), transparent 45%),
+    radial-gradient(circle at 78% 82%, rgba(168, 85, 247, 0.16), transparent 48%);
+  z-index: 1;
+}
+
+.protein-3d-canvas-host {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  z-index: 2;
+  overflow: hidden;
+}
+
+.protein-3d-canvas-host canvas {
+  max-width: 100% !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+.viewer-loading-overlay,
+.viewer-error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg-panel-opaque);
+}
+
+.viewer-error-title {
+  margin: 0 0 6px 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #f87171;
+}
+
+.viewer-error-msg {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 340px;
+}
+
+.viewport-overlay-controls {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  z-index: 5;
+  background: var(--bg-overlay-controls);
+  backdrop-filter: blur(8px);
+  padding: 6px 12px;
+  border-radius: 12px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  pointer-events: none;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.protein-3d-empty-status {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.protein-3d-loading-text {
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.protein-3d-legend-summary {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Region Function Inspector */
+.protein-region-inspector {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  max-width: 100%;
+}
+
+.region-inspector-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.region-inspector-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.viewer-clear-btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--overlay-light);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.region-residue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--text-main);
+  margin-bottom: 8px;
+}
+
+.region-plddt-tag {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.region-annotations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.region-annotation-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--overlay-light);
+  border: 1px solid var(--border-color);
+}
+
+.region-annotation-type {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent-primary);
+  margin-right: 8px;
+}
+
+.region-annotation-span {
+  font-size: 11px;
+  font-family: monospace;
+  color: var(--text-muted);
+}
+
+.region-annotation-desc {
+  margin: 4px 0 0 0;
+  font-size: 13px;
+  color: var(--text-main);
+  line-height: 1.45;
+}
+
+.region-empty-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.region-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.region-pill-btn {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--overlay-light);
+  color: var(--text-main);
+  font-size: 12px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  text-align: left;
+  max-width: 100%;
+}
+
+.region-pill-btn small {
+  font-family: monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.region-pill-btn.active {
+  border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.protein-3d-legend {
+  padding: 12px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.plddt-legend-items {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  font-weight: 500;
+  flex-wrap: wrap;
+}
+
+.plddt-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plddt-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
 }
 
 .detail-info-grid {
@@ -285,42 +836,48 @@
   padding: 24px;
 }
 
-.protein-3d-viewport {
-  height: 380px;
-}
-
 .detail-content .protein-viz-container {
   height: auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: transparent;
   border: none;
   box-shadow: none;
   padding: 0;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px),
+       (max-height: 520px) and (orientation: landscape) and (max-width: 1024px),
+       (max-width: 960px) and (pointer: coarse) {
   .detail-view {
-    padding: 16px;
+    padding: 14px;
     gap: 16px;
   }
 
   .detail-title-row {
     flex-direction: column;
-    align-items: flex-start;
-    gap: 16px;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .detail-title-meta {
+    flex: 0 0 auto;
+    width: 100%;
   }
 
   .detail-title-row .external-link {
-    width: 100%;
+    width: auto;
     justify-content: center;
   }
 
   .detail-info-grid {
     grid-template-columns: 1fr;
-    gap: 16px;
+    gap: 14px;
   }
 
   .bioactivity-grid {
-    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
     gap: 10px;
     margin: 12px 0;
   }
@@ -336,17 +893,18 @@
   .detail-actions {
     flex-wrap: wrap;
     width: 100%;
-    margin-top: 8px;
+    margin-top: 0;
   }
 
   .detail-actions button,
   .detail-actions a {
     flex: 1 1 calc(50% - 4px);
+    min-height: 44px;
     justify-content: center;
     text-align: center;
-    font-size: 12px;
-    padding: 8px 10px;
-    white-space: nowrap;
+    font-size: 13px;
+    padding: 10px 12px;
+    white-space: normal;
   }
 
   .clinical-stats-grid {
@@ -362,12 +920,11 @@
   .detail-content .structure-card,
   .detail-content .smiles-sandbox-card,
   .detail-content .fda-chart-card {
-    padding: 16px !important;
+    padding: 14px !important;
   }
-  
-  /* Hide recent insights list when details are open on mobile to save vertical space */
-  .detail-active .side-list {
-    display: none !important;
+
+  .detail-content .protein-viz-container {
+    padding: 0 !important;
   }
 }
 
@@ -455,17 +1012,12 @@
 /* Premium Sub-tabs Selector */
 .detail-tabs-selector {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 16px;
   border-bottom: 1px solid var(--border-color);
-  padding-bottom: 8px;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.detail-tabs-selector::-webkit-scrollbar {
-  display: none;
+  padding-bottom: 12px;
+  overflow-x: visible;
 }
 
 .detail-tab-btn {
@@ -474,11 +1026,17 @@
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
-  padding: 8px 16px;
-  border-radius: 8px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 10px;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.2s ease;
+}
+
+.preset-btn {
+  min-height: 44px;
+  padding: 8px 14px;
 }
 
 .detail-tab-btn:hover {
@@ -1247,5 +1805,497 @@
   .admet-radar-card polygon {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+}
+
+
+/* Short landscape phones (e.g. 780x360, 844x390, 932x430) */
+@media (max-height: 520px) and (orientation: landscape) and (max-width: 1024px) {
+  .protein-3d-viewport {
+    height: clamp(220px, 60vh, 300px);
+  }
+
+  .detail-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .detail-actions button,
+  .detail-actions a {
+    flex: 0 1 auto;
+  }
+}
+
+/* QHD (2560x1440) Detail View Scaling */
+@media (min-width: 2200px) {
+  .detail-view {
+    padding: 36px;
+    gap: 28px;
+  }
+
+  .back-button {
+    font-size: 18px;
+    min-height: 52px;
+  }
+
+  .badge {
+    font-size: 14px;
+    padding: 6px 14px;
+  }
+
+  .detail-title-meta h2 {
+    font-size: 34px;
+  }
+
+  .id-tag {
+    font-size: 18px;
+  }
+
+  .external-link,
+  .export-pdf-btn {
+    min-height: 54px;
+    font-size: 16px;
+    padding: 12px 20px;
+    border-radius: 12px;
+  }
+
+  .executive-briefing-card {
+    padding: 22px 26px;
+  }
+
+  .briefing-title {
+    font-size: 19px;
+  }
+
+  .briefing-subtitle {
+    font-size: 15px;
+  }
+
+  .briefing-status-pill {
+    font-size: 14px;
+    padding: 6px 14px;
+  }
+
+  .briefing-fact-card {
+    padding: 18px;
+  }
+
+  .briefing-fact-label {
+    font-size: 14px;
+  }
+
+  .briefing-fact-text {
+    font-size: 16px;
+    line-height: 1.55;
+  }
+
+  .detail-tabs-selector {
+    gap: 10px;
+    margin-top: 20px;
+    padding-bottom: 14px;
+  }
+
+  .detail-tab-btn {
+    min-height: 54px;
+    font-size: 16px;
+    padding: 12px 22px;
+  }
+
+  .info-block label {
+    font-size: 15px;
+  }
+
+  .info-block p {
+    font-size: 19px;
+    line-height: 1.65;
+  }
+
+  .bio-stat {
+    padding: 18px;
+  }
+
+  .bio-label {
+    font-size: 13px;
+  }
+
+  .bio-value {
+    font-size: 22px;
+  }
+
+  .protein-3d-header {
+    padding: 16px 20px;
+  }
+
+  .viewer-mode-btn,
+  .viewer-chip-btn,
+  .viewer-select,
+  .viewer-overlay-toggle,
+  .viewer-clear-btn {
+    min-height: 54px;
+    font-size: 16px;
+    padding: 10px 18px;
+  }
+
+  .protein-3d-viewport {
+    height: 560px;
+  }
+
+  .viewport-overlay-controls {
+    font-size: 14px;
+    padding: 8px 16px;
+  }
+
+  .protein-region-inspector {
+    padding: 20px 22px;
+  }
+
+  .region-inspector-title {
+    font-size: 17px;
+  }
+
+  .region-residue-meta,
+  .region-annotation-desc,
+  .region-empty-note,
+  .protein-3d-legend-summary,
+  .protein-3d-loading-text,
+  .protein-3d-empty-status {
+    font-size: 16px;
+  }
+
+  .region-pill-btn {
+    min-height: 54px;
+    font-size: 15px;
+    padding: 10px 16px;
+  }
+
+  .region-pill-btn small {
+    font-size: 13px;
+  }
+
+  .plddt-legend-items {
+    font-size: 15px;
+    gap: 16px;
+  }
+
+  .table-responsive table {
+    font-size: 16px;
+  }
+
+  .table-responsive th,
+  .table-responsive td {
+    padding: 14px 12px;
+  }
+
+  .fda-label,
+  .lipinski-label {
+    font-size: 14px;
+  }
+
+  .fda-value {
+    font-size: 32px;
+  }
+
+  .lipinski-value {
+    font-size: 24px;
+  }
+
+  .reaction-meta,
+  .expression-row,
+  .variant-trait {
+    font-size: 16px;
+  }
+}
+
+/* 4K (3840x2160) Detail View Scaling (~1.7x-1.9x vs 1440x900) */
+@media (min-width: 3200px) {
+  .detail-view {
+    padding: 48px;
+    gap: 36px;
+  }
+
+  .back-button {
+    font-size: 23px;
+    min-height: 64px;
+    margin-bottom: 18px;
+  }
+
+  .badge {
+    font-size: 19px;
+    padding: 8px 18px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+  }
+
+  .detail-title-meta h2 {
+    font-size: 48px;
+  }
+
+  .id-tag {
+    font-size: 24px;
+  }
+
+  .detail-actions {
+    gap: 16px;
+  }
+
+  .external-link,
+  .export-pdf-btn {
+    min-height: 70px;
+    font-size: 22px;
+    padding: 14px 26px;
+    border-radius: 16px;
+    gap: 10px;
+  }
+
+  .executive-briefing-card {
+    margin-top: 24px;
+    margin-bottom: 28px;
+    padding: 28px 34px;
+    border-left-width: 6px;
+  }
+
+  .briefing-title {
+    font-size: 26px;
+  }
+
+  .briefing-subtitle {
+    font-size: 20px;
+    margin-top: 4px;
+  }
+
+  .briefing-status-pill {
+    font-size: 19px;
+    padding: 8px 18px;
+    border-radius: 12px;
+  }
+
+  .executive-briefing-body {
+    margin-top: 24px;
+    padding-top: 24px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+  }
+
+  .briefing-fact-card {
+    padding: 24px;
+    border-radius: 16px;
+  }
+
+  .briefing-fact-label {
+    font-size: 19px;
+    margin-bottom: 10px;
+  }
+
+  .briefing-fact-text {
+    font-size: 21px;
+    line-height: 1.6;
+  }
+
+  .detail-tabs-selector {
+    gap: 14px;
+    margin-top: 28px;
+    padding-bottom: 18px;
+  }
+
+  .detail-tab-btn {
+    min-height: 70px;
+    font-size: 22px;
+    padding: 16px 28px;
+    border-radius: 14px;
+  }
+
+  .detail-info-grid {
+    gap: 36px;
+  }
+
+  .info-block label {
+    font-size: 20px;
+    margin-bottom: 12px;
+  }
+
+  .info-block p {
+    font-size: 24px;
+    line-height: 1.65;
+  }
+
+  .bioactivity-grid {
+    gap: 24px;
+    margin: 28px 0;
+  }
+
+  .bio-stat {
+    padding: 24px;
+    border-radius: 14px;
+    gap: 8px;
+  }
+
+  .bio-label {
+    font-size: 18px;
+  }
+
+  .bio-value {
+    font-size: 32px;
+  }
+
+  .protein-3d-wrapper {
+    gap: 20px;
+  }
+
+  .protein-3d-header {
+    padding: 22px 26px;
+    gap: 16px;
+  }
+
+  .protein-3d-mode-group,
+  .protein-3d-utility-group,
+  .protein-3d-conformer-row {
+    gap: 14px;
+  }
+
+  .viewer-mode-btn,
+  .viewer-chip-btn,
+  .viewer-select,
+  .viewer-overlay-toggle,
+  .viewer-clear-btn {
+    min-height: 68px;
+    font-size: 21px;
+    padding: 14px 24px;
+    border-radius: 14px;
+    gap: 10px;
+  }
+
+  .protein-3d-viewport {
+    height: 760px;
+    border-radius: 22px;
+  }
+
+  .viewport-overlay-controls {
+    font-size: 19px;
+    padding: 10px 22px;
+    border-radius: 16px;
+    bottom: 18px;
+  }
+
+  .protein-region-inspector {
+    padding: 26px 30px;
+    gap: 16px;
+  }
+
+  .region-inspector-title {
+    font-size: 23px;
+  }
+
+  .region-residue-meta,
+  .region-annotation-desc,
+  .region-empty-note,
+  .protein-3d-legend-summary,
+  .protein-3d-loading-text,
+  .protein-3d-empty-status {
+    font-size: 21px;
+    line-height: 1.55;
+  }
+
+  .region-annotation-type,
+  .region-annotation-span,
+  .region-plddt-tag {
+    font-size: 19px;
+  }
+
+  .region-quick-pills {
+    gap: 14px;
+  }
+
+  .region-pill-btn {
+    min-height: 70px;
+    font-size: 20px;
+    padding: 14px 20px;
+    border-radius: 14px;
+  }
+
+  .region-pill-btn small {
+    font-size: 17px;
+  }
+
+  .protein-3d-legend {
+    padding: 22px 28px;
+  }
+
+  .plddt-legend-items {
+    font-size: 19px;
+    gap: 22px;
+  }
+
+  .plddt-dot {
+    width: 16px;
+    height: 16px;
+  }
+
+  .table-responsive table {
+    font-size: 21px;
+  }
+
+  .table-responsive th,
+  .table-responsive td {
+    padding: 20px 18px;
+  }
+
+  .fda-stat-card,
+  .fda-chart-card,
+  .lipinski-card,
+  .structure-card,
+  .smiles-sandbox-card {
+    padding: 34px;
+  }
+
+  .fda-chart-card h3,
+  .lipinski-card h3,
+  .structure-card h3,
+  .smiles-sandbox-card h3 {
+    font-size: 26px;
+  }
+
+  .fda-label,
+  .lipinski-label {
+    font-size: 18px;
+  }
+
+  .fda-value {
+    font-size: 42px;
+  }
+
+  .lipinski-value {
+    font-size: 30px;
+  }
+
+  .lipinski-badge {
+    font-size: 17px;
+    padding: 4px 12px;
+  }
+
+  .reaction-meta,
+  .expression-row,
+  .variant-trait {
+    font-size: 21px;
+  }
+
+  .variant-id-tag,
+  .pathway-id {
+    font-size: 18px;
+  }
+
+  .pathway-name {
+    font-size: 21px;
+  }
+
+  .sandbox-textarea {
+    height: 150px;
+    font-size: 21px;
+    padding: 18px;
+  }
+
+  .preset-btn {
+    min-height: 64px;
+    font-size: 20px;
+    padding: 12px 22px;
   }
 }

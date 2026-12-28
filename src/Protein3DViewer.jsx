@@ -1,37 +1,105 @@
-import { useEffect, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import BindingVisualizer from './BindingVisualizer';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Layers, Eye, Atom, RotateCcw, MapPin, Cpu } from 'lucide-react';
+import { isLowPowerDevice, prefersReducedMotion } from './lib/motion';
+
+let threeDmolLoader = null;
+
+async function load3Dmol() {
+  if (typeof window !== 'undefined' && window.$3Dmol?.createViewer) {
+    return window.$3Dmol;
+  }
+  if (!threeDmolLoader) {
+    threeDmolLoader = import('3dmol/build/3Dmol.es6-min.js').then((mod) => {
+      const lib = mod?.createViewer ? mod : (mod?.default || mod);
+      if (typeof window !== 'undefined' && lib?.createViewer && !window.$3Dmol) {
+        window.$3Dmol = lib;
+      }
+      return lib;
+    });
+  }
+  return threeDmolLoader;
+}
+
+const INTERESTING_FEATURE_TYPES = new Set([
+  'Domain',
+  'Active site',
+  'Binding site',
+  'Region',
+  'Motif',
+  'Zinc finger',
+  'DNA binding',
+  'Repeat',
+  'Transmembrane',
+  'Topological domain',
+  'Disulfide bond',
+]);
+
+function plddtColor(atom) {
+  if (atom.b < 50) return '#FF7D45';
+  if (atom.b < 70) return '#FFDB1A';
+  if (atom.b < 90) return '#65CBFF';
+  return '#0053D6';
+}
+
+function plddtBandLabel(score) {
+  if (typeof score !== 'number' || Number.isNaN(score)) return null;
+  if (score >= 90) return 'Very high confidence (>90)';
+  if (score >= 70) return 'Confident (70-90)';
+  if (score >= 50) return 'Low confidence (50-70)';
+  return 'Very low confidence (<50)';
+}
 
 const Protein3DViewer = ({ uniprotId }) => {
   const containerRef = useRef(null);
   const viewerRef = useRef(null);
+  const threeDmolRef = useRef(null);
+  const primaryModelRef = useRef(null);
+  const surfaceRef = useRef(null);
+
   const [structuresList, setStructuresList] = useState([]);
   const [selectedStructureId, setSelectedStructureId] = useState('AlphaFold');
   const [structureDetails, setStructureDetails] = useState(null);
   const [overlayEnabled, setOverlayEnabled] = useState(false);
   const [overlayStructureId, setOverlayStructureId] = useState('');
+
+  const [viewMode, setViewMode] = useState('ribbon'); // 'ribbon' | 'surface' | 'atom'
+  const [alphaFoldColoring, setAlphaFoldColoring] = useState(true);
+  const viewModeRef = useRef(viewMode);
+  const alphaFoldColoringRef = useRef(alphaFoldColoring);
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+    alphaFoldColoringRef.current = alphaFoldColoring;
+  }, [viewMode, alphaFoldColoring]);
+  const [liteMode, setLiteMode] = useState(() => isLowPowerDevice());
+  const [uniprotFeatures, setUniprotFeatures] = useState([]);
+  const [selectedRegion, setSelectedRegion] = useState(null);
+
   const [loadingList, setLoadingList] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // 1. Fetch conformers list (AlphaFold + PDB cross references)
+  const reducedMotion = useMemo(() => prefersReducedMotion(), []);
+
+  // 1. Fetch conformers list (AlphaFold + PDB cross references) and real UniProt feature annotations
   useEffect(() => {
     let active = true;
-    Promise.resolve().then(() => {
-      setLoadingList(true);
-      setError('');
-    });
 
     const fetchList = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      setLoadingList(true);
+      setError('');
+      setSelectedRegion(null);
+      setUniprotFeatures([]);
       try {
         const list = [];
 
-        // Try to fetch AlphaFold structure metadata
+        // AlphaFold structure metadata
         try {
-          const afRes = await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${uniprotId}`);
+          const afRes = await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(uniprotId)}`);
           if (afRes.ok) {
             const afData = await afRes.json();
-            if (afData && afData.length > 0 && afData[0].pdbUrl) {
+            if (Array.isArray(afData) && afData.length > 0 && afData[0].pdbUrl) {
               const afInfo = afData[0];
               list.push({
                 type: 'AlphaFold',
@@ -43,7 +111,7 @@ const Protein3DViewer = ({ uniprotId }) => {
                 seqLength: afInfo.uniprotSequence?.length || 0,
                 method: 'Predicted (AlphaFold)',
                 resolution: 'N/A',
-                chains: 'N/A'
+                chains: 'A'
               });
             }
           }
@@ -51,9 +119,9 @@ const Protein3DViewer = ({ uniprotId }) => {
           console.warn('[Protein3DViewer] AlphaFold prediction metadata fetch failed:', afErr);
         }
 
-        // Fetch UniProt entry for PDB database cross-references
+        // UniProt entry for PDB cross-references AND real domain/site feature annotations
         try {
-          const upRes = await fetch(`https://rest.uniprot.org/uniprotkb/${uniprotId}.json`);
+          const upRes = await fetch(`https://rest.uniprot.org/uniprotkb/${encodeURIComponent(uniprotId)}.json`);
           if (upRes.ok) {
             const upData = await upRes.json();
             const crossRefs = upData.uniProtKBCrossReferences || [];
@@ -77,15 +145,33 @@ const Protein3DViewer = ({ uniprotId }) => {
                 chains
               });
             });
+
+            const parsedFeatures = (upData.features || [])
+              .filter(
+                f =>
+                  INTERESTING_FEATURE_TYPES.has(f.type) &&
+                  f.location?.start?.value &&
+                  f.location?.end?.value
+              )
+              .map(f => ({
+                type: f.type,
+                description: f.description || f.type,
+                start: Number(f.location.start.value),
+                end: Number(f.location.end.value),
+              }));
+
+            if (active) {
+              setUniprotFeatures(parsedFeatures);
+            }
           }
         } catch (upErr) {
-          console.warn('[Protein3DViewer] UniProt cross-references fetch failed:', upErr);
+          console.warn('[Protein3DViewer] UniProt metadata fetch failed:', upErr);
         }
 
         if (!active) return;
 
         if (list.length === 0) {
-          throw new Error(`No 3D structures (AlphaFold or PDB) found for ${uniprotId}`);
+          throw new Error(`No 3D structures (AlphaFold or PDB) were found for ${uniprotId}.`);
         }
 
         setStructuresList(list);
@@ -99,7 +185,7 @@ const Protein3DViewer = ({ uniprotId }) => {
         setLoadingList(false);
       } catch (err) {
         if (active) {
-          setError(err.message || 'Failed to retrieve structural conformers list.');
+          setError(err.message || 'Failed to retrieve 3D structure records.');
           setLoadingList(false);
           setLoading(false);
         }
@@ -107,27 +193,121 @@ const Protein3DViewer = ({ uniprotId }) => {
     };
 
     fetchList();
-
     return () => {
       active = false;
     };
   }, [uniprotId]);
+
+  const applyVisualizationStyle = useCallback(
+    (viewer, model, struct, mode, useAlphaFoldColor, regionHighlight, isLite) => {
+      if (!viewer || !model || !struct) return;
+
+      // Clear any previous surface
+      try {
+        viewer.removeAllSurfaces();
+        surfaceRef.current = null;
+      } catch {
+        // ignore if no surfaces
+      }
+
+      const usePlddt = struct.type === 'AlphaFold' && useAlphaFoldColor;
+      const colorSpec = usePlddt ? { colorfunc: plddtColor } : { color: 'spectrum' };
+
+      if (mode === 'ribbon') {
+        model.setStyle({}, {
+          cartoon: {
+            ...colorSpec,
+            thickness: isLite ? 0.35 : 0.45,
+            arrows: true,
+          },
+        });
+      } else if (mode === 'surface') {
+        model.setStyle({}, {
+          cartoon: {
+            ...colorSpec,
+            opacity: 0.75,
+          },
+        });
+        try {
+          const lib = threeDmolRef.current || (typeof window !== 'undefined' ? window.$3Dmol : null);
+          const surfType =
+            lib?.SurfaceType?.SES ??
+            lib?.SurfaceType?.VDW ??
+            1;
+          surfaceRef.current = viewer.addSurface(
+            isLite ? (lib?.SurfaceType?.VDW ?? 1) : surfType,
+            {
+              opacity: isLite ? 0.45 : 0.58,
+              color: usePlddt ? undefined : '#38bdf8',
+              colorfunc: usePlddt ? plddtColor : undefined,
+            },
+            { model: 0 }
+          );
+        } catch (surfErr) {
+          console.warn('[Protein3DViewer] Surface rendering skipped:', surfErr);
+        }
+      } else {
+        // Atom view
+        if (isLite) {
+          model.setStyle({}, {
+            stick: {
+              radius: 0.16,
+              ...(usePlddt ? { colorfunc: plddtColor } : { colorscheme: 'Jmol' }),
+            },
+          });
+        } else {
+          model.setStyle({}, {
+            stick: {
+              radius: 0.14,
+              ...(usePlddt ? { colorfunc: plddtColor } : { colorscheme: 'Jmol' }),
+            },
+            sphere: {
+              scale: 0.24,
+              ...(usePlddt ? { colorfunc: plddtColor } : { colorscheme: 'Jmol' }),
+            },
+          });
+        }
+      }
+
+      // Highlight selected residue or UniProt region if any
+      if (regionHighlight) {
+        const resiSel =
+          regionHighlight.start && regionHighlight.end && regionHighlight.end >= regionHighlight.start
+            ? { resi: `${regionHighlight.start}-${regionHighlight.end}` }
+            : regionHighlight.resi
+              ? { resi: regionHighlight.resi }
+              : null;
+
+        if (resiSel) {
+          model.setStyle(resiSel, {
+            cartoon: { color: '#fbbf24', thickness: 0.65 },
+            stick: { color: '#22d3ee', radius: 0.22 },
+          });
+        }
+      }
+
+      viewer.render();
+    },
+    []
+  );
 
   // 2. Load and render selected structure + overlay
   useEffect(() => {
     if (!structureDetails) return;
 
     let active = true;
-    Promise.resolve().then(() => {
-      setLoading(true);
-      setError('');
-    });
+    let resizeObserver = null;
 
     const loadStructure = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      setLoading(true);
+      setError('');
+      setSelectedRegion(null);
       try {
         const pdbRes = await fetch(structureDetails.pdbUrl);
         if (!pdbRes.ok) {
-          throw new Error(`Failed to download coordinate file from ${structureDetails.id}`);
+          throw new Error(`Failed to download coordinate file for ${structureDetails.id}.`);
         }
         const pdbText = await pdbRes.text();
         if (!active) return;
@@ -147,48 +327,104 @@ const Protein3DViewer = ({ uniprotId }) => {
           }
         }
 
-        if (!window.$3Dmol) {
-          throw new Error('3Dmol.js library failed to load from CDN. Check your internet connection.');
-        }
+        const $3Dmol = await load3Dmol();
+        if (!active) return;
 
-        if (containerRef.current) {
-          containerRef.current.innerHTML = '';
+        if (!$3Dmol || typeof $3Dmol.createViewer !== 'function') {
+          throw new Error('3Dmol.js viewer library could not be initialized.');
         }
+        threeDmolRef.current = $3Dmol;
 
-        const viewer = window.$3Dmol.createViewer(containerRef.current, {
-          defaultcolors: window.$3Dmol.rasmolElementColors,
-          backgroundColor: 'transparent'
+        if (!containerRef.current) return;
+        containerRef.current.innerHTML = '';
+
+        const viewer = $3Dmol.createViewer(containerRef.current, {
+          defaultcolors: $3Dmol.elementColors?.rasmol || $3Dmol.rasmolElementColors,
+          backgroundColor: 'black',
+          backgroundAlpha: 0,
+          antialias: !liteMode,
         });
         viewerRef.current = viewer;
 
         const m1 = viewer.addModel(pdbText, 'pdb');
-        if (structureDetails.type === 'AlphaFold') {
-          m1.setStyle({}, {
-            cartoon: {
-              colorfunc: (atom) => {
-                if (atom.b < 50) return '#FF7D45';
-                if (atom.b < 70) return '#FFDB1A';
-                if (atom.b < 90) return '#65CBFF';
-                return '#0053D6';
-              }
-            }
-          });
-        } else {
-          m1.setStyle({}, { cartoon: { color: 'spectrum' } });
-        }
+        primaryModelRef.current = m1;
 
         if (overlayPdbText) {
           const m2 = viewer.addModel(overlayPdbText, 'pdb');
-          m2.setStyle({}, { cartoon: { color: '#ec4899' } });
+          m2.setStyle({}, { cartoon: { color: '#ec4899', opacity: 0.8 } });
         }
 
-        viewer.zoomTo();
-        viewer.render();
+        // Apply initial style
+        applyVisualizationStyle(
+          viewer,
+          m1,
+          structureDetails,
+          viewModeRef.current,
+          alphaFoldColoringRef.current,
+          null,
+          liteMode
+        );
+
+        // Make atoms clickable for real UniProt region inspection
+        viewer.setClickable({}, true, (atom) => {
+          if (!atom) return;
+          const resi = Number(atom.resi);
+          const matchingFeatures = uniprotFeatures.filter(
+            f => resi >= f.start && resi <= f.end
+          );
+          const primaryFeature = matchingFeatures[0] || null;
+          const highlight = {
+            resi,
+            resn: atom.resn || 'RES',
+            chain: atom.chain || 'A',
+            plddt: structureDetails.type === 'AlphaFold' && typeof atom.b === 'number' ? atom.b : null,
+            start: primaryFeature ? primaryFeature.start : resi,
+            end: primaryFeature ? primaryFeature.end : resi,
+            features: matchingFeatures,
+          };
+          setSelectedRegion(highlight);
+        });
+
+        // Fit cleanly and run smooth camera glide-in (or instant snap when prefers-reduced-motion)
+        const fitViewer = () => {
+          if (!viewerRef.current) return;
+          try {
+            viewerRef.current.resize();
+            if (reducedMotion) {
+              viewerRef.current.zoomTo({}, 0);
+            } else {
+              // Start pulled back slightly, then glide smoothly into focus
+              viewerRef.current.zoomTo({}, 0);
+              viewerRef.current.zoom(0.68, 0);
+              viewerRef.current.rotate(18, 'y', 0);
+              viewerRef.current.zoomTo({}, liteMode ? 450 : 900);
+            }
+            viewerRef.current.render();
+          } catch (fitErr) {
+            console.warn('[Protein3DViewer] Resize/glide error:', fitErr);
+          }
+        };
+
+        requestAnimationFrame(fitViewer);
+
+        if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+          resizeObserver = new ResizeObserver(() => {
+            if (!viewerRef.current) return;
+            try {
+              viewerRef.current.resize();
+              viewerRef.current.render();
+            } catch {
+              // ignore resize errors during teardown
+            }
+          });
+          resizeObserver.observe(containerRef.current);
+        }
+
         setLoading(false);
       } catch (err) {
         if (active) {
           console.error('[Protein3DViewer] Error rendering structure:', err);
-          setError(err.message || 'Error occurred while loading 3D protein structure.');
+          setError(err.message || 'Unable to load 3D protein structure.');
           setLoading(false);
         }
       }
@@ -198,11 +434,34 @@ const Protein3DViewer = ({ uniprotId }) => {
 
     return () => {
       active = false;
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
       if (viewerRef.current) {
+        try {
+          viewerRef.current.clear();
+        } catch {
+          // ignore cleanup errors
+        }
         viewerRef.current = null;
+        primaryModelRef.current = null;
       }
     };
-  }, [structureDetails, overlayEnabled, overlayStructureId, structuresList]);
+  }, [structureDetails, overlayEnabled, overlayStructureId, structuresList, liteMode, reducedMotion, uniprotFeatures, applyVisualizationStyle]);
+
+  // 3. Re-apply representation style / coloring / region highlight without re-downloading PDB
+  useEffect(() => {
+    if (!viewerRef.current || !primaryModelRef.current || !structureDetails) return;
+    applyVisualizationStyle(
+      viewerRef.current,
+      primaryModelRef.current,
+      structureDetails,
+      viewMode,
+      alphaFoldColoring,
+      selectedRegion,
+      liteMode
+    );
+  }, [viewMode, alphaFoldColoring, selectedRegion, structureDetails, liteMode, applyVisualizationStyle]);
 
   const handleStructureChange = (id) => {
     const matched = structuresList.find(s => s.id === id);
@@ -212,192 +471,323 @@ const Protein3DViewer = ({ uniprotId }) => {
     }
   };
 
+  const handleSelectFeaturePill = (feature) => {
+    const nextRegion = {
+      resi: feature.start,
+      resn: null,
+      chain: 'A',
+      plddt: null,
+      start: feature.start,
+      end: feature.end,
+      features: [feature],
+    };
+    setSelectedRegion(nextRegion);
+    if (viewerRef.current) {
+      try {
+        viewerRef.current.zoomTo(
+          { resi: `${feature.start}-${feature.end}` },
+          reducedMotion ? 0 : 450
+        );
+        viewerRef.current.render();
+      } catch {
+        // ignore zoom errors
+      }
+    }
+  };
+
+  const handleResetView = () => {
+    setSelectedRegion(null);
+    if (viewerRef.current) {
+      try {
+        viewerRef.current.resize();
+        viewerRef.current.zoomTo({}, reducedMotion ? 0 : 450);
+        viewerRef.current.render();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const quickFeatures = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const f of uniprotFeatures) {
+      const key = `${f.type}:${f.description}:${f.start}-${f.end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(f);
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [uniprotFeatures]);
+
   return (
-    <div className="protein-3d-wrapper" style={{ position: 'relative', width: '100%', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div 
-        className="protein-3d-header glass-card" 
-        style={{ 
-          display: 'flex', 
-          justifyContent: 'space-between', 
-          alignItems: 'center', 
-          padding: '8px 16px',
-          gap: '12px',
-          flexWrap: 'wrap'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-color)' }}>Conformer Selection</span>
-          {structuresList.length > 1 && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'var(--text-muted)', cursor: 'pointer' }}>
-              <input 
-                type="checkbox" 
-                checked={overlayEnabled} 
-                onChange={(e) => setOverlayEnabled(e.target.checked)}
-                style={{ cursor: 'pointer' }}
-              />
-              Dual Conformer Overlay
-            </label>
-          )}
+    <div className="protein-3d-wrapper">
+      {/* Top Conformer & Mode Toolbar */}
+      <div className="protein-3d-header glass-card">
+        <div className="protein-3d-controls-row">
+          <div className="protein-3d-mode-group" role="group" aria-label="3D representation mode">
+            <button
+              type="button"
+              className={`viewer-mode-btn ${viewMode === 'ribbon' ? 'active' : ''}`}
+              onClick={() => setViewMode('ribbon')}
+            >
+              <Layers size={15} />
+              <span>Ribbon</span>
+            </button>
+            <button
+              type="button"
+              className={`viewer-mode-btn ${viewMode === 'surface' ? 'active' : ''}`}
+              onClick={() => setViewMode('surface')}
+            >
+              <Eye size={15} />
+              <span>Surface</span>
+            </button>
+            <button
+              type="button"
+              className={`viewer-mode-btn ${viewMode === 'atom' ? 'active' : ''}`}
+              onClick={() => setViewMode('atom')}
+            >
+              <Atom size={15} />
+              <span>Atom</span>
+            </button>
+          </div>
+
+          <div className="protein-3d-utility-group">
+            {structureDetails?.type === 'AlphaFold' && (
+              <button
+                type="button"
+                className={`viewer-chip-btn ${alphaFoldColoring ? 'active' : ''}`}
+                onClick={() => setAlphaFoldColoring(v => !v)}
+              >
+                {alphaFoldColoring ? 'pLDDT Colors: On' : 'Spectrum Colors'}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`viewer-chip-btn ${liteMode ? 'active' : ''}`}
+              onClick={() => setLiteMode(v => !v)}
+              title="Toggle lighter graphics quality for slower devices"
+            >
+              <Cpu size={14} />
+              <span>{liteMode ? 'Lite 3D' : 'High 3D'}</span>
+            </button>
+            <button
+              type="button"
+              className="viewer-chip-btn"
+              onClick={handleResetView}
+              aria-label="Reset 3D camera"
+            >
+              <RotateCcw size={14} />
+              <span>Reset</span>
+            </button>
+          </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="protein-3d-conformer-row">
           {structuresList.length > 0 ? (
             <>
-              <select 
-                value={selectedStructureId} 
+              <select
+                value={selectedStructureId}
                 onChange={(e) => handleStructureChange(e.target.value)}
-                className="glass-select"
-                style={{ 
-                  background: 'rgba(255, 255, 255, 0.05)', 
-                  border: '1px solid var(--border-color)', 
-                  borderRadius: '6px', 
-                  color: 'var(--text-color)', 
-                  padding: '4px 8px', 
-                  fontSize: '12px',
-                  outline: 'none',
-                  cursor: 'pointer'
-                }}
+                className="glass-select viewer-select"
+                aria-label="Select primary 3D structure"
               >
                 {structuresList.map(s => (
-                  <option key={s.id} value={s.id} style={{ background: '#1a1a1e', color: '#fff' }}>
-                    {s.type === 'AlphaFold' ? 'Primary: AlphaFold (Predicted)' : `Primary: ${s.id} (${s.method})`}
+                  <option key={s.id} value={s.id}>
+                    {s.type === 'AlphaFold' ? 'Primary: AlphaFold (Predicted)' : `Primary: PDB ${s.id} (${s.method})`}
                   </option>
                 ))}
               </select>
 
+              {structuresList.length > 1 && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={overlayEnabled}
+                  className={`viewer-overlay-toggle${overlayEnabled ? ' is-active' : ''}`}
+                  onClick={() => setOverlayEnabled((prev) => !prev)}
+                >
+                  <span className="viewer-overlay-switch" aria-hidden="true">
+                    <span className="viewer-overlay-switch-knob" />
+                  </span>
+                  <span>Overlay</span>
+                </button>
+              )}
+
               {overlayEnabled && structuresList.length > 1 && (
-                <select 
-                  value={overlayStructureId} 
+                <select
+                  value={overlayStructureId}
                   onChange={(e) => setOverlayStructureId(e.target.value)}
-                  className="glass-select"
-                  style={{ 
-                    background: 'rgba(236, 72, 153, 0.15)', 
-                    border: '1px solid #ec4899', 
-                    borderRadius: '6px', 
-                    color: '#ec4899', 
-                    padding: '4px 8px', 
-                    fontSize: '12px',
-                    outline: 'none',
-                    cursor: 'pointer'
-                  }}
+                  className="glass-select viewer-select viewer-select-overlay"
+                  aria-label="Select overlay 3D structure"
                 >
                   {structuresList.map(s => (
-                    <option key={s.id} value={s.id} style={{ background: '#1a1a1e', color: '#fff' }}>
-                      {s.type === 'AlphaFold' ? 'Overlay: AlphaFold (Predicted)' : `Overlay: ${s.id} (${s.method})`}
+                    <option key={s.id} value={s.id}>
+                      {s.type === 'AlphaFold' ? 'Overlay: AlphaFold' : `Overlay: PDB ${s.id}`}
                     </option>
                   ))}
                 </select>
               )}
             </>
           ) : (
-            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              {loadingList ? 'Scanning database conformers...' : 'No structures available'}
+            <span className="protein-3d-empty-status">
+              {loadingList ? 'Scanning AlphaFold and PDB structures...' : 'No structures available'}
             </span>
           )}
         </div>
       </div>
 
-      <div 
-        className="protein-3d-viewport glass-card" 
-        style={{ 
-          position: 'relative', 
-          width: '100%', 
-          overflow: 'hidden',
-          boxShadow: 'inset 0 0 20px var(--border-color)'
-        }}
-      >
+      {/* Studio-Lit 3D Stage */}
+      <div className={`protein-3d-viewport studio-stage ${liteMode ? 'lite-stage' : ''}`}>
+        <div className="studio-rim-light" aria-hidden="true" />
+
         {(loadingList || loading) && (
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-panel-opaque)', zIndex: 10 }}>
-            <Loader2 className="animate-spin" size={32} style={{ color: 'var(--accent-primary)', marginBottom: '12px' }} />
-            <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
-              {loadingList ? 'Scanning cross-references...' : `Downloading structure ${structureDetails?.id}...`}
+          <div className="viewer-loading-overlay">
+            <Loader2 className="animate-spin" size={32} style={{ color: 'var(--accent-primary)', marginBottom: '10px' }} />
+            <span className="protein-3d-loading-text">
+              {loadingList ? 'Scanning UniProt and AlphaFold structures...' : `Loading structure ${structureDetails?.id}...`}
             </span>
           </div>
         )}
-        
+
         {error && (
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px', background: 'var(--bg-panel-opaque)', zIndex: 10, textAlign: 'center' }}>
-            <span style={{ fontSize: '24px', marginBottom: '8px' }}>⚠️</span>
-            <span style={{ fontSize: '13px', color: '#ff5c5c', fontWeight: '500', marginBottom: '4px' }}>{error}</span>
-            <span style={{ fontSize: '11px', color: 'var(--text-muted)', maxWidth: '280px', marginBottom: '16px' }}>Showing default 2D molecular binding diagram fallback.</span>
-            <div style={{ width: '100%', height: '200px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <BindingVisualizer />
-            </div>
+          <div className="viewer-error-overlay">
+            <p className="viewer-error-title">3D structure not available</p>
+            <p className="viewer-error-msg">{error}</p>
           </div>
         )}
 
-        <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+        <div ref={containerRef} className="protein-3d-canvas-host" />
 
         {!loadingList && !loading && !error && (
-          <div 
-            className="viewport-overlay-controls" 
-            style={{ 
-              position: 'absolute', 
-              top: '12px', 
-              right: '12px', 
-              background: 'var(--bg-overlay-controls)', 
-              backdropFilter: 'blur(8px)',
-              padding: '6px 12px', 
-              borderRadius: '20px', 
-              fontSize: '11px', 
-              color: 'var(--text-muted)',
-              border: '1px solid var(--border-color)',
-              pointerEvents: 'none'
-            }}
-          >
-            🖱️ Drag to Rotate | Scroll to Zoom
+          <div className="viewport-overlay-controls">
+            Drag to rotate | Pinch or scroll to zoom | Tap residue to inspect
           </div>
         )}
       </div>
 
+      {/* Interactive Region Inspector (Real UniProt Features Only) */}
+      {!loadingList && !loading && !error && (
+        <div className="protein-region-inspector glass-card">
+          <div className="region-inspector-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <MapPin size={15} style={{ color: 'var(--accent-secondary)' }} />
+              <span className="region-inspector-title">Region Function Inspector (UniProt)</span>
+            </div>
+            {selectedRegion && (
+              <button type="button" className="viewer-clear-btn" onClick={handleResetView}>
+                Clear highlight
+              </button>
+            )}
+          </div>
+
+          {selectedRegion ? (
+            <div className="region-inspector-body">
+              <div className="region-residue-meta">
+                {selectedRegion.resn ? (
+                  <span>
+                    Selected: <strong>{selectedRegion.resn} {selectedRegion.resi}</strong> (Chain {selectedRegion.chain})
+                  </span>
+                ) : (
+                  <span>
+                    Highlighted Span: <strong>Residues {selectedRegion.start} to {selectedRegion.end}</strong>
+                  </span>
+                )}
+                {selectedRegion.plddt !== null && (
+                  <span className="region-plddt-tag">
+                    AlphaFold pLDDT: {selectedRegion.plddt.toFixed(1)} ({plddtBandLabel(selectedRegion.plddt)})
+                  </span>
+                )}
+              </div>
+
+              {selectedRegion.features && selectedRegion.features.length > 0 ? (
+                <div className="region-annotations-list">
+                  {selectedRegion.features.map((feat, idx) => (
+                    <div key={`${feat.type}-${feat.start}-${idx}`} className="region-annotation-item">
+                      <span className="region-annotation-type">{feat.type}</span>
+                      <span className="region-annotation-span">aa {feat.start}-{feat.end}</span>
+                      <p className="region-annotation-desc">{feat.description}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="region-empty-note">
+                  No functional annotation is available in UniProt for residue {selectedRegion.resn ? `${selectedRegion.resn} ` : ''}{selectedRegion.resi}.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="region-empty-note">
+              Tap any residue on the 3D model{quickFeatures.length > 0 ? ' or choose a UniProt annotated region below' : ''} to highlight it and view UniProt functional annotations.
+            </p>
+          )}
+
+          {quickFeatures.length > 0 && (
+            <div className="region-quick-pills">
+              {quickFeatures.map((feat, idx) => {
+                const isActive =
+                  selectedRegion &&
+                  selectedRegion.start === feat.start &&
+                  selectedRegion.end === feat.end;
+                return (
+                  <button
+                    type="button"
+                    key={`${feat.type}-${feat.start}-${idx}`}
+                    className={`region-pill-btn ${isActive ? 'active' : ''}`}
+                    onClick={() => handleSelectFeaturePill(feat)}
+                  >
+                    <span>{feat.type}: {feat.description.length > 26 ? `${feat.description.slice(0, 24)}...` : feat.description}</span>
+                    <small>aa {feat.start}-{feat.end}</small>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Legend */}
       {!loadingList && !loading && !error && structureDetails && (
-        <div 
-          className="protein-3d-legend glass-card animate-fade-in" 
-          style={{ 
-            padding: '12px 16px', 
-            display: 'flex', 
-            flexWrap: 'wrap',
-            justifyContent: 'space-between', 
-            alignItems: 'center',
-            gap: '12px'
-          }}
-        >
+        <div className="protein-3d-legend glass-card animate-fade-in">
           {structureDetails.type === 'AlphaFold' ? (
             <>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                Model: <span style={{ fontWeight: '600', color: 'var(--text-color)' }}>AlphaFold {structureDetails.entryId}</span>
-                <span style={{ margin: '0 8px', color: 'var(--border-color)' }}>|</span>
-                Coverage: <span style={{ fontWeight: '600', color: 'var(--text-color)' }}>{structureDetails.uniprotStart}-{structureDetails.uniprotEnd} ({structureDetails.seqLength} aa)</span>
+              <div className="protein-3d-legend-summary">
+                Model: <strong style={{ color: 'var(--text-main)' }}>AlphaFold {structureDetails.entryId}</strong>
+                {' | '}
+                Coverage: <strong style={{ color: 'var(--text-main)' }}>{structureDetails.uniprotStart}-{structureDetails.uniprotEnd} ({structureDetails.seqLength} aa)</strong>
               </div>
-              
-              <div style={{ display: 'flex', gap: '12px', fontSize: '11px', fontWeight: '500', flexWrap: 'wrap' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: '#0053D6', boxShadow: '0 0 8px rgba(0, 83, 214, 0.6)' }}></span>
-                  <span>&gt;90 (Very High)</span>
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: '#65CBFF', boxShadow: '0 0 8px rgba(101, 203, 255, 0.6)' }}></span>
-                  <span>70-90 (Confident)</span>
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: '#FFDB1A', boxShadow: '0 0 8px rgba(255, 219, 26, 0.6)' }}></span>
-                  <span>50-70 (Low)</span>
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: '#FF7D45', boxShadow: '0 0 8px rgba(255, 125, 69, 0.6)' }}></span>
-                  <span>&lt;50 (Very Low)</span>
-                </span>
-              </div>
+
+              {alphaFoldColoring && (
+                <div className="plddt-legend-items">
+                  <span className="plddt-item">
+                    <span className="plddt-dot" style={{ background: '#0053D6' }} />
+                    <span>&gt;90 Very High</span>
+                  </span>
+                  <span className="plddt-item">
+                    <span className="plddt-dot" style={{ background: '#65CBFF' }} />
+                    <span>70-90 Confident</span>
+                  </span>
+                  <span className="plddt-item">
+                    <span className="plddt-dot" style={{ background: '#FFDB1A' }} />
+                    <span>50-70 Low</span>
+                  </span>
+                  <span className="plddt-item">
+                    <span className="plddt-dot" style={{ background: '#FF7D45' }} />
+                    <span>&lt;50 Very Low</span>
+                  </span>
+                </div>
+              )}
             </>
           ) : (
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)', width: '100%' }}>
-              Model: <span style={{ fontWeight: '600', color: 'var(--text-color)' }}>PDB {structureDetails.id}</span>
-              <span style={{ margin: '0 8px', color: 'var(--border-color)' }}>|</span>
-              Method: <span style={{ fontWeight: '600', color: 'var(--text-color)' }}>{structureDetails.method}</span>
-              <span style={{ margin: '0 8px', color: 'var(--border-color)' }}>|</span>
-              Resolution: <span style={{ fontWeight: '600', color: 'var(--text-color)' }}>{structureDetails.resolution}</span>
-              <span style={{ margin: '0 8px', color: 'var(--border-color)' }}>|</span>
-              Chains: <span style={{ fontWeight: '600', color: 'var(--text-color)' }}>{structureDetails.chains}</span>
+            <div className="protein-3d-legend-summary" style={{ width: '100%' }}>
+              Model: <strong style={{ color: 'var(--text-main)' }}>PDB {structureDetails.id}</strong>
+              {' | '}
+              Method: <strong style={{ color: 'var(--text-main)' }}>{structureDetails.method}</strong>
+              {' | '}
+              Resolution: <strong style={{ color: 'var(--text-main)' }}>{structureDetails.resolution}</strong>
+              {' | '}
+              Chains: <strong style={{ color: 'var(--text-main)' }}>{structureDetails.chains}</strong>
             </div>
           )}
         </div>
