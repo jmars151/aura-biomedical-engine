@@ -17,6 +17,7 @@ export default function LoginScreen({
   localBusy = false,
   googleAuthError = null,
   showHiddenGsiButton = false,
+  googleAvailable = true,
   offline = false,
   onRetryConnection,
   onGoogleSignIn,
@@ -56,7 +57,11 @@ export default function LoginScreen({
             <span className="logo-text">AURA</span>
           </div>
           <h2>Biomedical Intelligence Engine</h2>
-          <p className="subtitle">Sign in with Google or continue as Guest</p>
+          <p className="subtitle">
+            {googleAvailable
+              ? 'Sign in with Google or continue as Guest'
+              : 'Continue as Guest or sign in with your email'}
+          </p>
         </div>
 
         <div className="login-content" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -80,31 +85,35 @@ export default function LoginScreen({
           )}
 
           <p className="login-instruction" style={{ marginBottom: '0', textAlign: 'center', width: '100%' }}>
-            Two ways to start. Google is optional. Guest works offline and never depends on Google.
+            {googleAvailable
+              ? 'Two ways to start. Google is optional. Guest works offline and never depends on Google.'
+              : 'Guest works offline and never needs an account.'}
           </p>
 
           <div className="login-primary-actions" data-testid="login-primary-actions">
-            <div className="google-signin-slot" data-testid="google-signin-slot">
-              {showHiddenGsiButton && (
-                <div
-                  id="google-signin-btn-container"
-                  data-testid="gsi-button-container"
-                  className="hidden-gsi-button"
-                  aria-hidden="true"
-                />
-              )}
-              <button
-                type="button"
-                className="google-signin-custom-btn"
-                data-testid="google-signin-btn"
-                onClick={onGoogleSignIn}
-                disabled={googleBusy}
-                aria-busy={googleBusy}
-              >
-                {googleBusy ? <Loader2 className="animate-spin" size={18} /> : <GoogleMark />}
-                <span>{googleBusy ? 'Signing in...' : 'Sign in with Google'}</span>
-              </button>
-            </div>
+            {googleAvailable && (
+              <div className="google-signin-slot" data-testid="google-signin-slot">
+                {showHiddenGsiButton && (
+                  <div
+                    id="google-signin-btn-container"
+                    data-testid="gsi-button-container"
+                    className="hidden-gsi-button"
+                    aria-hidden="true"
+                  />
+                )}
+                <button
+                  type="button"
+                  className="google-signin-custom-btn"
+                  data-testid="google-signin-btn"
+                  onClick={onGoogleSignIn}
+                  disabled={googleBusy}
+                  aria-busy={googleBusy}
+                >
+                  {googleBusy ? <Loader2 className="animate-spin" size={18} /> : <GoogleMark />}
+                  <span>{googleBusy ? 'Signing in...' : 'Sign in with Google'}</span>
+                </button>
+              </div>
+            )}
 
             <button
               type="button"

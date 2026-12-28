@@ -11,7 +11,13 @@ if (typeof window !== 'undefined') {
 function registerOfflineAppShell() {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
-    if (Capacitor?.isNativePlatform?.()) return;
+    if (
+      Capacitor?.isNativePlatform?.() ||
+      import.meta.env.VITE_TARGET === 'windows' ||
+      window.__AURA_WINDOWS__
+    ) {
+      return;
+    }
   } catch {
     // proceed on standard web
   }

@@ -1,0 +1,4 @@
+# Where the Play upload key lives on each machine (paths only, no secrets). First that exists wins.
+# MSI: the 2026 upload key (storeFile in the file is an absolute path on the MSI; same file name next to it is used otherwise).
+props ~/aura-keys/aura-upload-2026.properties
+props ~/OneDrive/Documents/AURA Keys/aura-upload-2026.properties

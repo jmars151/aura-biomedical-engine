@@ -131,4 +131,22 @@ describe('LoginScreen', () => {
     expect(details).toHaveTextContent('Technical details');
     expect(details).toHaveTextContent('You CANNOT use scopes');
   });
+
+  it('hides Google sign-in on Windows builds while keeping Guest and email sign-in available', () => {
+    render(
+      <LoginScreen
+        googleAvailable={false}
+        showHiddenGsiButton={false}
+        onGoogleSignIn={() => {}}
+        onGuestContinue={() => {}}
+        onEmailSignIn={(e) => e.preventDefault()}
+      />
+    );
+
+    expect(screen.queryByTestId('google-signin-slot')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('google-signin-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('guest-continue-btn')).toBeEnabled();
+    expect(screen.getByTestId('email-login-submit')).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/[\u2014\u2013]/);
+  });
 });

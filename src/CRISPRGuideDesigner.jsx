@@ -49,7 +49,7 @@ function calculateGuides(dnaSeq) {
   return guides;
 }
 
-export default function CRISPRGuideDesigner() {
+export default function CRISPRGuideDesigner({ onTaskComplete } = {}) {
   const [selectedTarget, setSelectedTarget] = useState(DEFAULT_TARGETS[0]);
   const [targetSeq, setTargetSeq] = useState(DEFAULT_TARGETS[0].sequence);
   const [copiedIndex, setCopiedIndex] = useState(null);
@@ -59,6 +59,7 @@ export default function CRISPRGuideDesigner() {
   const handleCopyOligo = (text, idx) => {
     navigator.clipboard.writeText(text);
     setCopiedIndex(idx);
+    onTaskComplete?.('crispr');
     setTimeout(() => setCopiedIndex(null), 2000);
   };
 

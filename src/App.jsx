@@ -35,7 +35,20 @@ import {
 import { canCloudSyncLibrary, loadCloudLibrary, saveCloudLibrary } from './auth/libraryClient';
 import { clearPersistedUser, persistUser, readPersistedUser } from './auth/session';
 import { apiUrl } from './lib/apiOrigin';
+import RateAppCard from './components/RateAppCard';
+import {
+  AUTOMATIC_REVIEW_DELAY_MS,
+  isDocumentHidden,
+  readReviewState,
+  recordCompletedToolTask,
+  recordStructureViewed,
+  shouldTriggerAutomaticReview,
+  triggerAutomaticReview,
+} from './lib/storeReview';
 import './App.css';
+// Windows / Microsoft Store build (vite build with VITE_TARGET=windows).
+// Google Identity Services is not used inside the Windows app.
+const IS_WINDOWS_APP = import.meta.env.VITE_TARGET === 'windows';
 import './DetailView.css';
 import './InteractionMap.css';
 import './BindingVisualizer.css';
@@ -598,6 +611,15 @@ function App() {
         if (active) {
           setActiveMetrics(res);
           setMetricsLoading(false);
+          if (
+            selectedItem.id &&
+            !isProteinTypeOrId(selectedItem.type, selectedItem.id) &&
+            !isTrialTypeOrId(selectedItem.type, selectedItem.id)
+          ) {
+            recordStructureViewed(
+              `${normalizeEntityType(selectedItem.type, selectedItem.id)}:${selectedItem.id}`
+            );
+          }
         }
       })
       .catch((err) => {
@@ -768,6 +790,16 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showPendingModal, setShowPendingModal] = useState(false);
   const [showGlobalMapModal, setShowGlobalMapModal] = useState(false);
+  const prevReviewContextRef = useRef(null);
+  const reviewRequestInFlightRef = useRef(false);
+
+  const handleStructureLoaded = useCallback((structureKey) => {
+    recordStructureViewed(structureKey);
+  }, []);
+
+  const handleToolTaskComplete = useCallback((taskName) => {
+    recordCompletedToolTask(taskName);
+  }, []);
 
   // Synchronize state -> hash router (using safe slash-free type slugs and encoded segments)
   useEffect(() => {
@@ -866,6 +898,9 @@ function App() {
         // Detect state transitions of existing tasks
         if (item.status !== prevItem.status) {
           if (item.status === 'completed') {
+            if (item.isRealJob) {
+              recordCompletedToolTask('alignment');
+            }
             addNotification(
               'Alignment Complete',
               `Multiple Sequence Alignment is ready for review: ${item.title}.`,
@@ -1747,9 +1782,9 @@ function App() {
     };
   }, [currentUser]);
 
-  // Web-only Google Identity Services (website path only). Never initialize GSI in the Android WebView.
+  // Web-only Google Identity Services (website path only). Never initialize GSI in Android WebView or Windows app.
   useEffect(() => {
-    if (currentUser || isNativePlatform(Capacitor)) return;
+    if (currentUser || isNativePlatform(Capacitor) || IS_WINDOWS_APP) return;
 
     const initGoogleSignIn = () => {
       if (window.google) {
@@ -1872,13 +1907,98 @@ function App() {
     }
   }, [activeView, showComparison, selectedItem?.id]);
 
+  // Request the native store rating sheet only at a natural completed moment
+  // after meaningful usage, never at app start, never while a structure is open,
+  // and never while the document is backgrounded.
+  useEffect(() => {
+    if (!currentUser) {
+      prevReviewContextRef.current = null;
+      return undefined;
+    }
+
+    const nextContext = {
+      activeView,
+      hasSelectedItem: Boolean(selectedItem),
+      showComparison,
+      hasOpenModal: Boolean(
+        showPendingModal || showGlobalMapModal || showProfile || selectedAlignmentJob
+      ),
+      hasAlignmentResult: Boolean(selectedAlignmentJob),
+    };
+    const prevContext = prevReviewContextRef.current;
+    prevReviewContextRef.current = nextContext;
+
+    if (!prevContext) {
+      return undefined;
+    }
+
+    const state = readReviewState();
+    if (!shouldTriggerAutomaticReview({ prevContext, nextContext, state })) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let timerId = null;
+
+    const cleanupVisibility = () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (isDocumentHidden(document)) {
+        cancelled = true;
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        cleanupVisibility();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    timerId = setTimeout(() => {
+      timerId = null;
+      cleanupVisibility();
+      if (cancelled || reviewRequestInFlightRef.current || isDocumentHidden(document)) {
+        return;
+      }
+      reviewRequestInFlightRef.current = true;
+      Promise.resolve(triggerAutomaticReview()).finally(() => {
+        reviewRequestInFlightRef.current = false;
+      });
+    }, AUTOMATIC_REVIEW_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+      cleanupVisibility();
+    };
+  }, [
+    currentUser,
+    activeView,
+    selectedItem,
+    showComparison,
+    showPendingModal,
+    showGlobalMapModal,
+    showProfile,
+    selectedAlignmentJob,
+  ]);
+
   if (!currentUser) {
     return (
       <LoginScreen
         googleBusy={googleBusy}
         localBusy={isLoggingIn}
         googleAuthError={googleAuthError}
-        showHiddenGsiButton={!isNativePlatform(Capacitor)}
+        showHiddenGsiButton={!isNativePlatform(Capacitor) && !IS_WINDOWS_APP}
+        googleAvailable={!IS_WINDOWS_APP}
         offline={offline}
         onRetryConnection={handleRetryConnection}
         onGoogleSignIn={handleGoogleSignIn}
@@ -2461,7 +2581,11 @@ function App() {
             />
           )}
           {activeView === 'blast' && (
-            <BLASTView setSelectedItem={setSelectedItem} setActiveView={setActiveView} />
+            <BLASTView
+              setSelectedItem={setSelectedItem}
+              setActiveView={setActiveView}
+              onTaskComplete={handleToolTaskComplete}
+            />
           )}
           {activeView === 'trials' && <TrialsView />}
           {activeView === 'settings' && (
@@ -2474,9 +2598,12 @@ function App() {
             />
           )}
           {activeView === 'editor' && (
-            <ChemicalStructureEditor onSelectStructure={(item) => { setSelectedItem(item); setActiveView('dashboard'); }} />
+            <ChemicalStructureEditor
+              onSelectStructure={(item) => { setSelectedItem(item); setActiveView('dashboard'); }}
+              onTaskComplete={handleToolTaskComplete}
+            />
           )}
-          {activeView === 'crispr' && <CRISPRGuideDesigner />}
+          {activeView === 'crispr' && <CRISPRGuideDesigner onTaskComplete={handleToolTaskComplete} />}
           {activeView === 'patents' && <PatentLiteratureDigest />}
           {activeView === 'contact' && (
             <ContactView addNotification={addNotification} />
@@ -3192,7 +3319,11 @@ function App() {
                         </div>
 
                         <div className="detail-visualizer glass-card protein-viz-container">
-                          <Protein3DViewer key={selectedItem.id} uniprotId={selectedItem.id} />
+                          <Protein3DViewer
+                            key={selectedItem.id}
+                            uniprotId={selectedItem.id}
+                            onStructureLoaded={handleStructureLoaded}
+                          />
                         </div>
                       </div>
                     )}
@@ -4621,7 +4752,7 @@ function ADMETRadarChart({ pubChemData }) {
   );
 }
 
-function BLASTView({ setSelectedItem, setActiveView }) {
+function BLASTView({ setSelectedItem, setActiveView, onTaskComplete }) {
   const [sequenceInput, setSequenceInput] = useState('');
   const [searching, setSearching] = useState(false);
   const [blastResults, setBlastResults] = useState(null);
@@ -4666,6 +4797,9 @@ function BLASTView({ setSelectedItem, setActiveView }) {
 
       setBlastResults(parsed);
       setSearching(false);
+      if (parsed.length > 0) {
+        onTaskComplete?.('blast');
+      }
     } catch (err) {
       setError(err.message || 'Error executing UniProt sequence lookup.');
       setSearching(false);
@@ -5318,6 +5452,7 @@ function SettingsView({ glassmorphismIntensity, setGlassmorphismIntensity, darkM
           <div className="source-item"><span>RCSB PDB (Structures)</span> {renderStatus(statuses.rcsbpdb)}</div>
         </div>
 
+        <RateAppCard />
       </div>
     </div>
   );

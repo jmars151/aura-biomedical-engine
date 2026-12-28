@@ -86,31 +86,36 @@ function collectDistFiles(rootDir, currentDir = rootDir) {
   return results;
 }
 
-const swPrecacheManifestPlugin = {
-  name: 'sw-precache-manifest',
-  closeBundle() {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    const swPath = path.join(distDir, 'sw.js');
-    if (!fs.existsSync(swPath)) return;
+const swPrecacheManifestPlugin = () => {
+  let resolvedOutDir = path.resolve(process.cwd(), 'dist');
+  return {
+    name: 'sw-precache-manifest',
+    configResolved(config) {
+      resolvedOutDir = path.resolve(config.root || process.cwd(), config.build?.outDir || 'dist');
+    },
+    closeBundle() {
+      const swPath = path.join(resolvedOutDir, 'sw.js');
+      if (!fs.existsSync(swPath)) return;
 
-    const files = Array.from(new Set(['/', ...collectDistFiles(distDir)])).sort();
-    const manifestHash = crypto
-      .createHash('sha256')
-      .update(files.join('\n'))
-      .digest('hex')
-      .slice(0, 10);
+      const files = Array.from(new Set(['/', ...collectDistFiles(resolvedOutDir)])).sort();
+      const manifestHash = crypto
+        .createHash('sha256')
+        .update(files.join('\n'))
+        .digest('hex')
+        .slice(0, 10);
 
-    let swSource = fs.readFileSync(swPath, 'utf8');
-    swSource = swSource.replace(
-      "const CACHE_NAME = 'aura-shell-v2';",
-      `const CACHE_NAME = 'aura-shell-v2-${manifestHash}';`
-    );
-    swSource = swSource.replace(
-      '/*__PRECACHE_MANIFEST__*/[]',
-      JSON.stringify(files)
-    );
-    fs.writeFileSync(swPath, swSource, 'utf8');
-  },
+      let swSource = fs.readFileSync(swPath, 'utf8');
+      swSource = swSource.replace(
+        "const CACHE_NAME = 'aura-shell-v2';",
+        `const CACHE_NAME = 'aura-shell-v2-${manifestHash}';`
+      );
+      swSource = swSource.replace(
+        '/*__PRECACHE_MANIFEST__*/[]',
+        JSON.stringify(files)
+      );
+      fs.writeFileSync(swPath, swSource, 'utf8');
+    },
+  };
 };
 
 // https://vite.dev/config/
@@ -126,6 +131,6 @@ export default defineConfig({
         server.middlewares.use(apiMiddleware);
       }
     },
-    swPrecacheManifestPlugin,
+    swPrecacheManifestPlugin(),
   ],
 })

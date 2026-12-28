@@ -1,6 +1,7 @@
 package com.redplanetapps.aurabiomedical;
 
 import android.content.Intent;
+import android.os.Bundle;
 import android.util.Log;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.Plugin;
@@ -12,6 +13,12 @@ import ee.forgr.capacitor.social.login.SocialLoginPlugin;
 // Required by @capgo/capacitor-social-login so Google AuthorizationClient
 // results (and any extra-scope / offline flows) return to the plugin.
 public class MainActivity extends BridgeActivity implements ModifiedMainActivityForSocialLoginPlugin {
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(StoreReviewPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {

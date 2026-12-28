@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Atom, Copy, Check, ShieldCheck, AlertTriangle, RefreshCw, Loader2 } from 'lucide-react';
 import { fetchPubChemData } from './api';
 import { evaluateLipinski } from './lib/digest';
@@ -12,7 +12,11 @@ const PRESET_STRUCTURES = [
   { name: 'Caffeine', smiles: 'CN1C=NC2=C1C(=O)N(C(=O)N2C)C', mw: 194.19, logp: -0.07, hbd: 0, hba: 4 }
 ];
 
-export default function ChemicalStructureEditor() {
+export default function ChemicalStructureEditor({ onTaskComplete } = {}) {
+  const onTaskCompleteRef = useRef(onTaskComplete);
+  useEffect(() => {
+    onTaskCompleteRef.current = onTaskComplete;
+  }, [onTaskComplete]);
   const [selectedPreset, setSelectedPreset] = useState(PRESET_STRUCTURES[0]);
   const [smiles, setSmiles] = useState(PRESET_STRUCTURES[0].smiles);
   const [descriptors, setDescriptors] = useState({
@@ -88,6 +92,7 @@ export default function ChemicalStructureEditor() {
           acceptors: data.acceptors,
           source: 'PubChem live'
         });
+        onTaskCompleteRef.current?.('editor');
       } else {
         setDescriptors(null);
       }
@@ -103,6 +108,7 @@ export default function ChemicalStructureEditor() {
   const handleCopy = () => {
     navigator.clipboard.writeText(smiles);
     setCopied(true);
+    onTaskComplete?.('editor');
     setTimeout(() => setCopied(false), 2000);
   };
 

@@ -49,12 +49,18 @@ function plddtBandLabel(score) {
   return 'Very low confidence (<50)';
 }
 
-const Protein3DViewer = ({ uniprotId }) => {
+const Protein3DViewer = ({ uniprotId, onStructureLoaded }) => {
   const containerRef = useRef(null);
   const viewerRef = useRef(null);
   const threeDmolRef = useRef(null);
   const primaryModelRef = useRef(null);
   const surfaceRef = useRef(null);
+  const onStructureLoadedRef = useRef(onStructureLoaded);
+  const uniprotIdRef = useRef(uniprotId);
+  useEffect(() => {
+    onStructureLoadedRef.current = onStructureLoaded;
+    uniprotIdRef.current = uniprotId;
+  }, [onStructureLoaded, uniprotId]);
 
   const [structuresList, setStructuresList] = useState([]);
   const [selectedStructureId, setSelectedStructureId] = useState('AlphaFold');
@@ -421,6 +427,7 @@ const Protein3DViewer = ({ uniprotId }) => {
         }
 
         setLoading(false);
+        onStructureLoadedRef.current?.(`${uniprotIdRef.current}:${structureDetails.id}`);
       } catch (err) {
         if (active) {
           console.error('[Protein3DViewer] Error rendering structure:', err);

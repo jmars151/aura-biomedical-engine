@@ -3990,4 +3990,133 @@ body:not(.dark-theme) .guest-login-btn {
   }
 }
 
+/* Native store ratings section in Settings */
+.settings-grid {
+  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+}
+
+.rate-app-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.rate-app-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.rate-app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 360px;
+  min-height: 56px;
+  padding: 14px 24px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: linear-gradient(135deg, var(--accent-primary), #4f46e5);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.34);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease, filter 0.15s ease;
+}
+
+.rate-app-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(79, 70, 229, 0.44);
+}
+
+.rate-app-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.rate-app-btn:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
+
+.rate-app-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.rate-app-note {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.rate-app-error {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--text-main);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+body:not(.dark-theme) .rate-app-btn {
+  border-color: rgba(79, 70, 229, 0.28);
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.24);
+}
+
+body:not(.dark-theme) .rate-app-error {
+  border-color: rgba(220, 38, 38, 0.38);
+  background: rgba(220, 38, 38, 0.08);
+  color: #7f1d1d;
+}
+
+@media (max-width: 768px),
+  (max-height: 520px) and (orientation: landscape) and (max-width: 1024px) {
+  .rate-app-btn {
+    max-width: 100%;
+  }
+}
+
+@media (min-width: 2200px) {
+  .rate-app-btn {
+    min-height: 64px;
+    max-width: 440px;
+    padding: 16px 28px;
+    font-size: 20px;
+  }
+
+  .rate-app-note,
+  .rate-app-error {
+    font-size: 16px;
+  }
+}
+
+@media (min-width: 3200px) {
+  .rate-app-btn {
+    min-height: 76px;
+    max-width: 520px;
+    padding: 18px 32px;
+    border-radius: 16px;
+    font-size: 24px;
+  }
+
+  .rate-app-note,
+  .rate-app-error {
+    font-size: 20px;
+  }
+
+  .rate-app-error {
+    padding: 16px 20px;
+    border-radius: 14px;
+  }
+}
+
+
 
