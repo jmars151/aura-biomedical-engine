@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import indexCss from './index.css?raw';
+import appCss from './App.css?raw';
+import appJsx from './App.jsx?raw';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   VALID_VIEWS,
@@ -446,5 +449,30 @@ describe('Human-readable Clinical Trial phase and status formatting', () => {
     expect(allText).not.toContain('ACTIVE_NOT_RECRUITING');
     expect(allText).not.toContain('EARLY_PHASE1');
     expect(allText).not.toMatch(/[—–]/);
+  });
+});
+
+describe('Theme contrast, opaque sticky headers, and responsive trials table', () => {
+  it('defines high-contrast light mode logo gradient and fully opaque headers in index.css', () => {
+    // Fully opaque solid hex headers (no rgba bleed-through)
+    expect(indexCss).toMatch(/--bg-header:\s*#[0-9a-fA-F]{6};/);
+    expect(indexCss).toMatch(/--bg-mobile-header:\s*#[0-9a-fA-F]{6};/);
+    const lightBlock = indexCss.slice(indexCss.indexOf('body:not(.dark-theme)'));
+    expect(lightBlock).toMatch(/--bg-header:\s*#[0-9a-fA-F]{6};/);
+    expect(lightBlock).toMatch(/--bg-mobile-header:\s*#[0-9a-fA-F]{6};/);
+    expect(lightBlock).toMatch(/--logo-text-gradient:\s*linear-gradient\([^)]*#1e1b4b/i);
+
+    // Logo wordmark uses the theme-aware CSS variable everywhere (not hardcoded #fff)
+    expect(appCss).toContain('background: var(--logo-text-gradient);');
+    expect(appCss).not.toContain('linear-gradient(135deg, #fff 0%, #a78bfa 100%)');
+  });
+
+  it('provides stacked responsive card layout labels for all Clinical Trials columns', () => {
+    for (const label of ['NCT ID', 'Brief Title', 'Status', 'Phase', 'Sponsor']) {
+      expect(appJsx).toContain(`data-label="${label}"`);
+    }
+    expect(appCss).toContain('content: attr(data-label);');
+    expect(appCss).toContain('.trials-table td.trial-status');
+    expect(appCss).toContain('.trials-table td.trial-phase');
   });
 });

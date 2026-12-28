@@ -5081,7 +5081,7 @@ function TrialsView() {
                   const phaseLabel = formatTrialPhase(trial.phase);
                   return (
                     <tr key={trial.id}>
-                      <td className="trial-id">
+                      <td className="trial-id" data-label="NCT ID">
                         <a 
                           href={`https://clinicaltrials.gov/study/${trial.id}`} 
                           target="_blank" 
@@ -5091,7 +5091,7 @@ function TrialsView() {
                           {trial.id} <ExternalLink size={12} style={{ display: 'inline-block', verticalAlign: 'middle' }} />
                         </a>
                       </td>
-                      <td className="trial-title" title={trial.title}>
+                      <td className="trial-title" data-label="Brief Title" title={trial.title}>
                         <a 
                           href={`https://clinicaltrials.gov/study/${trial.id}`} 
                           target="_blank" 
@@ -5101,9 +5101,9 @@ function TrialsView() {
                           {trial.title}
                         </a>
                       </td>
-                      <td><span className={`status-badge ${statusClass}`}>{statusLabel}</span></td>
-                      <td>{phaseLabel}</td>
-                      <td className="trial-sponsor">{trial.sponsor}</td>
+                      <td className="trial-status" data-label="Status"><span className={`status-badge ${statusClass}`}>{statusLabel}</span></td>
+                      <td className="trial-phase" data-label="Phase">{phaseLabel}</td>
+                      <td className="trial-sponsor" data-label="Sponsor">{trial.sponsor}</td>
                     </tr>
                   );
                 })}
