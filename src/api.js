@@ -4,6 +4,9 @@
  */
 
 import { isProteinTypeOrId, isTrialTypeOrId, normalizeEntityType } from './lib/routing';
+import { formatTrialPhase, formatTrialStatus, getTrialStatusBadgeClass } from './lib/trialFormat';
+
+export { formatTrialPhase, formatTrialStatus, getTrialStatusBadgeClass };
 
 const CHEMBL_BASE = 'https://www.ebi.ac.uk/chembl/api/data';
 const UNIPROT_BASE = 'https://rest.uniprot.org/uniprotkb';
@@ -290,13 +293,13 @@ async function searchProteins(query) {
     if (!response.ok) return [];
     const data = await response.json();
     return (data.results || []).map(r => {
-      const geneName = r.genes?.[0]?.geneName?.value;
-      const fullName = r.proteinDescription?.recommendedName?.fullName?.value || '';
+      const geneName = sanitizeCopyDashes(r.genes?.[0]?.geneName?.value || '');
+      const fullName = sanitizeCopyDashes(r.proteinDescription?.recommendedName?.fullName?.value || '');
       return {
         id: r.primaryAccession,
         name: geneName || fullName || r.primaryAccession,
         type: 'Protein',
-        details: fullName || (r.organism?.scientificName ? `UniProt protein (${r.organism.scientificName})` : '')
+        details: fullName || (r.organism?.scientificName ? `UniProt protein (${sanitizeCopyDashes(r.organism.scientificName)})` : '')
       };
     });
   } catch { return []; }
@@ -309,9 +312,11 @@ async function searchTrials(query) {
     const data = await response.json();
     return (data.studies || []).map(s => ({
       id: s.protocolSection?.identificationModule?.nctId || 'N/A',
-      name: s.protocolSection?.identificationModule?.briefTitle || 'Untitled Study',
+      name: sanitizeCopyDashes(s.protocolSection?.identificationModule?.briefTitle || 'Untitled Study'),
       type: 'Clinical Trial',
-      details: s.protocolSection?.statusModule?.overallStatus || 'Status unavailable'
+      details: s.protocolSection?.statusModule?.overallStatus
+        ? formatTrialStatus(s.protocolSection.statusModule.overallStatus)
+        : 'Status unavailable'
     }));
   } catch { return []; }
 }
@@ -322,15 +327,21 @@ export const fetchRecentTrials = async (pageSize = 50) => {
     if (!response.ok) return [];
     const data = await response.json();
     const studies = data.studies || [];
-    return studies.map(s => ({
-      id: s.protocolSection?.identificationModule?.nctId || 'N/A',
-      title: s.protocolSection?.identificationModule?.briefTitle || 'Untitled Study',
-      status: s.protocolSection?.statusModule?.overallStatus || 'Unknown',
-      phase: s.protocolSection?.designModule?.phases?.[0] || 'N/A',
-      sponsor: s.protocolSection?.sponsorCollaboratorsModule?.leadSponsor?.name || 'Unknown Sponsor',
-      lastUpdate: s.protocolSection?.statusModule?.lastUpdateSubmitDate || null,
-      country: s.protocolSection?.contactsLocationsModule?.locations?.[0]?.country || 'Unknown'
-    }));
+    return studies.map(s => {
+      const rawStatus = s.protocolSection?.statusModule?.overallStatus || 'UNKNOWN';
+      const rawPhases = s.protocolSection?.designModule?.phases || [];
+      return {
+        id: s.protocolSection?.identificationModule?.nctId || 'N/A',
+        title: sanitizeCopyDashes(s.protocolSection?.identificationModule?.briefTitle || 'Untitled Study'),
+        rawStatus,
+        status: formatTrialStatus(rawStatus),
+        rawPhases,
+        phase: formatTrialPhase(rawPhases),
+        sponsor: sanitizeCopyDashes(s.protocolSection?.sponsorCollaboratorsModule?.leadSponsor?.name || 'Unknown Sponsor'),
+        lastUpdate: s.protocolSection?.statusModule?.lastUpdateSubmitDate || null,
+        country: sanitizeCopyDashes(s.protocolSection?.contactsLocationsModule?.locations?.[0]?.country || 'Unknown')
+      };
+    });
   } catch (error) {
     console.error('Failed to fetch trials:', error);
     return [];
@@ -433,16 +444,18 @@ export const fetchLiveMetrics = async (item) => {
 
       const ps = data.protocolSection || {};
       const count = ps.designModule?.enrollmentInfo?.count ?? 'N/A';
-      const countType = ps.designModule?.enrollmentInfo?.type ? ` (${ps.designModule.enrollmentInfo.type.toLowerCase()})` : '';
+      const countType = ps.designModule?.enrollmentInfo?.type
+        ? ` (${ps.designModule.enrollmentInfo.type.replace(/_/g, ' ').toLowerCase()})`
+        : '';
       const phases = ps.designModule?.phases || [];
-      const phaseStr = phases.length > 0 ? phases.join('/') : 'N/A';
+      const phaseStr = phases.length > 0 ? formatTrialPhase(phases) : 'Not Applicable';
       const completion = ps.statusModule?.completionDateStruct?.date || ps.statusModule?.completionDateStruct?.year || 'N/A';
 
       return {
         label1: 'Enrollment', value1: count !== 'N/A' ? `${count}${countType}` : 'N/A',
         label2: 'Phase', value2: phaseStr,
         label3: 'Completion', value3: completion,
-        available: count !== 'N/A' || phaseStr !== 'N/A' || completion !== 'N/A'
+        available: count !== 'N/A' || phases.length > 0 || completion !== 'N/A'
       };
     }
 
@@ -1022,18 +1035,22 @@ export const fetchTrialDetails = async (nctId) => {
     const ps = data.protocolSection || {};
     const briefTitle = ps.identificationModule?.briefTitle || '';
     const officialTitle = ps.identificationModule?.officialTitle || '';
-    const overallStatus = ps.statusModule?.overallStatus || '';
+    const rawOverallStatus = ps.statusModule?.overallStatus || '';
+    const overallStatus = rawOverallStatus ? formatTrialStatus(rawOverallStatus) : '';
+    const rawPhases = ps.designModule?.phases || [];
+    const phaseLabel = rawPhases.length > 0 ? formatTrialPhase(rawPhases) : 'Not Applicable';
     const sponsor = ps.sponsorCollaboratorsModule?.leadSponsor?.name || '';
     const briefSummary = ps.descriptionModule?.briefSummary || '';
-    const conditions = ps.conditionsModule?.conditions || [];
+    const conditions = (ps.conditionsModule?.conditions || []).map(sanitizeCopyDashes).filter(Boolean);
     const countries = Array.from(
-      new Set((ps.contactsLocationsModule?.locations || []).map(l => l.country).filter(Boolean))
+      new Set((ps.contactsLocationsModule?.locations || []).map(l => sanitizeCopyDashes(l.country)).filter(Boolean))
     );
 
     return {
       briefTitle: sanitizeCopyDashes(briefTitle),
       officialTitle: sanitizeCopyDashes(officialTitle),
       overallStatus,
+      phaseLabel,
       sponsor: sanitizeCopyDashes(sponsor),
       briefSummary: trimToSentence(briefSummary, 280),
       conditions,

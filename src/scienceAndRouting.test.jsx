@@ -8,6 +8,11 @@ import {
 } from './lib/routing';
 import { buildEntityDigest, evaluateLipinski } from './lib/digest';
 import {
+  formatTrialPhase,
+  formatTrialStatus,
+  getTrialStatusBadgeClass,
+} from './lib/trialFormat';
+import {
   buildDrugSummarySentence,
   fetchDrugMechanismAndStatus,
   fetchDrugTrialSuccessRates,
@@ -375,5 +380,71 @@ describe('Tool components and App integration honesty', () => {
     expect(screen.getByText('CHEMBL25')).toBeInTheDocument();
     expect(screen.queryByText(/Therapeutic compound details/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/AI SCORE/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('Human-readable Clinical Trial phase and status formatting', () => {
+  it('formats all raw ClinicalTrials.gov phase enums without underscores or em/en dashes', () => {
+    expect(formatTrialPhase('EARLY_PHASE1')).toBe('Early Phase 1');
+    expect(formatTrialPhase('PHASE1')).toBe('Phase 1');
+    expect(formatTrialPhase('PHASE2')).toBe('Phase 2');
+    expect(formatTrialPhase('PHASE3')).toBe('Phase 3');
+    expect(formatTrialPhase('PHASE4')).toBe('Phase 4');
+    expect(formatTrialPhase(['PHASE1', 'PHASE2'])).toBe('Phase 1 / Phase 2');
+    expect(formatTrialPhase('PHASE2/PHASE3')).toBe('Phase 2 / Phase 3');
+    expect(formatTrialPhase('NA')).toBe('Not Applicable');
+    expect(formatTrialPhase('N/A')).toBe('Not Applicable');
+    expect(formatTrialPhase([])).toBe('Not Applicable');
+    expect(formatTrialPhase('Phase 2')).toBe('Phase 2');
+  });
+
+  it('formats all raw ClinicalTrials.gov status enums cleanly with badge classes', () => {
+    const cases = [
+      ['ACTIVE_NOT_RECRUITING', 'Active, Not Recruiting', 'active'],
+      ['RECRUITING', 'Recruiting', 'recruiting'],
+      ['COMPLETED', 'Completed', 'completed'],
+      ['WITHDRAWN', 'Withdrawn', 'terminated'],
+      ['TERMINATED', 'Terminated', 'terminated'],
+      ['NOT_YET_RECRUITING', 'Not Yet Recruiting', 'active'],
+      ['ENROLLING_BY_INVITATION', 'Enrolling by Invitation', 'recruiting'],
+      ['SUSPENDED', 'Suspended', 'terminated'],
+      ['UNKNOWN', 'Unknown', 'neutral'],
+    ];
+
+    for (const [raw, expectedLabel, expectedClass] of cases) {
+      const label = formatTrialStatus(raw);
+      expect(label).toBe(expectedLabel);
+      expect(label).not.toContain('_');
+      expect(label).not.toMatch(/[—–]/);
+      expect(formatTrialStatus(label)).toBe(expectedLabel);
+      expect(getTrialStatusBadgeClass(raw)).toBe(expectedClass);
+      expect(getTrialStatusBadgeClass(label)).toBe(expectedClass);
+    }
+  });
+
+  it('formats clinical trial digest summaries with human-readable status and phase', () => {
+    const digest = buildEntityDigest({
+      item: { type: 'Clinical Trial', id: 'NCT01234567', name: 'Test Oncology Trial' },
+      metrics: {
+        label1: 'Enrollment', value1: '120 (actual)',
+        label2: 'Phase', value2: 'EARLY_PHASE1',
+        label3: 'Completion', value3: '2027-06',
+        available: true,
+      },
+      entityMeta: {
+        briefTitle: 'Test Oncology Trial',
+        sponsor: 'National Cancer Institute',
+        overallStatus: 'ACTIVE_NOT_RECRUITING',
+        conditions: ['Melanoma'],
+        countries: ['United States'],
+      },
+    });
+
+    const allText = [digest.title, digest.subtitle, digest.statusTag, ...digest.cards.map(c => c.text)].join(' ');
+    expect(allText).toContain('Active, Not Recruiting');
+    expect(allText).toContain('Early Phase 1');
+    expect(allText).not.toContain('ACTIVE_NOT_RECRUITING');
+    expect(allText).not.toContain('EARLY_PHASE1');
+    expect(allText).not.toMatch(/[—–]/);
   });
 });

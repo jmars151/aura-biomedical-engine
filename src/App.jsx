@@ -11,6 +11,7 @@ import PatentLiteratureDigest from './PatentLiteratureDigest';
 import ProteomeOffTargetScreening from './ProteomeOffTargetScreening';
 import GlobalTrialMap from './components/GlobalTrialMap';
 import { buildRouteHash, parseRouteHash, normalizeEntityType, isProteinTypeOrId, isTrialTypeOrId } from './lib/routing';
+import { formatTrialPhase, formatTrialStatus, getTrialStatusBadgeClass } from './lib/trialFormat';
 import { buildEntityDigest } from './lib/digest';
 import { Capacitor } from '@capacitor/core';
 import LoginScreen from './LoginScreen';
@@ -72,12 +73,12 @@ const mapCountryToRegion = (country) => {
 };
 
 const normalizePhase = (phaseStr) => {
-  if (!phaseStr || phaseStr === 'N/A') return 'Other';
+  if (!phaseStr || phaseStr === 'N/A' || phaseStr === 'Not Applicable') return 'Other';
   const p = phaseStr.toUpperCase();
-  if (p.includes('PHASE4') || p.includes('PHASE_4')) return 'Phase IV';
-  if (p.includes('PHASE3') || p.includes('PHASE_3')) return 'Phase III';
-  if (p.includes('PHASE2') || p.includes('PHASE_2')) return 'Phase II';
-  if (p.includes('PHASE1') || p.includes('PHASE_1') || p.includes('EARLY_PHASE1')) return 'Phase I';
+  if (p.includes('PHASE4') || p.includes('PHASE_4') || p.includes('PHASE 4')) return 'Phase IV';
+  if (p.includes('PHASE3') || p.includes('PHASE_3') || p.includes('PHASE 3')) return 'Phase III';
+  if (p.includes('PHASE2') || p.includes('PHASE_2') || p.includes('PHASE 2')) return 'Phase II';
+  if (p.includes('PHASE1') || p.includes('PHASE_1') || p.includes('PHASE 1') || p.includes('EARLY_PHASE1')) return 'Phase I';
   return 'Other';
 };
 
@@ -358,15 +359,34 @@ function App() {
   // Publish the sticky top bar height as --top-bar-height on <main> so sticky panels
   // (e.g. Recent Insights) dock cleanly below it instead of sliding underneath.
   const topBarResizeObserverRef = useRef(null);
+  const topBarCleanupRef = useRef(null);
+  const insightListRef = useRef(null);
   const topBarRef = useCallback((node) => {
     topBarResizeObserverRef.current?.disconnect();
     topBarResizeObserverRef.current = null;
+    topBarCleanupRef.current?.();
+    topBarCleanupRef.current = null;
     if (!node || !node.parentElement) return;
     const host = node.parentElement;
     const syncTopBarHeight = () => {
-      host.style.setProperty('--top-bar-height', `${Math.ceil(node.getBoundingClientRect().height)}px`);
+      const h = Math.ceil(node.getBoundingClientRect().height);
+      if (h > 0) {
+        host.style.setProperty('--top-bar-height', `${h}px`);
+      }
     };
     syncTopBarHeight();
+    const rafId = typeof window !== 'undefined' && window.requestAnimationFrame
+      ? window.requestAnimationFrame(syncTopBarHeight)
+      : null;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', syncTopBarHeight);
+      topBarCleanupRef.current = () => {
+        window.removeEventListener('resize', syncTopBarHeight);
+        if (rafId !== null && window.cancelAnimationFrame) {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
+    }
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(syncTopBarHeight);
       observer.observe(node);
@@ -1213,16 +1233,17 @@ function App() {
         const trials = await fetchRecentTrials();
         if (trials && trials.length > 0) {
           const mapped = trials.slice(0, 10).map((trial) => {
-            const phaseLabel = (trial.phase && trial.phase !== 'N/A' && trial.phase !== 'NA') 
-              ? `${trial.phase} Trial` 
-              : 'New Study';
+            const statusLabel = formatTrialStatus(trial.status);
+            const phaseText = formatTrialPhase(trial.phase);
+            const hasRealPhase = phaseText && phaseText !== 'N/A' && phaseText !== 'Not Applicable';
+            const phaseLabel = hasRealPhase ? `${phaseText} Trial` : 'New Study';
             return {
               id: trial.id,
               name: trial.title,
               type: 'Clinical Trial',
-              title: `${phaseLabel}: ${trial.status}`,
+              title: `${phaseLabel}: ${statusLabel}`,
               desc: `${trial.sponsor} listed trial ${trial.id} - ${trial.title}.`,
-              details: `Sponsor: ${trial.sponsor}. Status: ${trial.status}. Phase: ${trial.phase}.`,
+              details: `Sponsor: ${trial.sponsor}. Status: ${statusLabel}. Phase: ${phaseText}.`,
               time: formatTrialDate(trial.lastUpdate)
             };
           });
@@ -1844,6 +1865,13 @@ function App() {
     }
   }, [loadStats]);
 
+  // Ensure Recent Insights always starts cleanly at its top card when switching views or detail entities
+  useEffect(() => {
+    if (insightListRef.current) {
+      insightListRef.current.scrollTop = 0;
+    }
+  }, [activeView, showComparison, selectedItem?.id]);
+
   if (!currentUser) {
     return (
       <LoginScreen
@@ -1917,7 +1945,9 @@ function App() {
   const selectedStatusLabel = (() => {
     if (!selectedItem) return '';
     if (selectedIsTrial) {
-      return entityMeta?.overallStatus || (metrics.value2 && metrics.value2 !== 'N/A' ? metrics.value2 : 'Status not available');
+      if (entityMeta?.overallStatus) return formatTrialStatus(entityMeta.overallStatus);
+      if (metrics.value2 && metrics.value2 !== 'N/A') return formatTrialPhase(metrics.value2);
+      return 'Status not available';
     }
     if (selectedIsProtein) {
       if (typeof entityMeta?.pdbCount === 'number' && entityMeta.pdbCount > 0) {
@@ -4019,7 +4049,7 @@ function App() {
               <div className="card-header">
                 <h3>Recent Insights</h3>
               </div>
-              <div className="insight-list">
+              <div className="insight-list" ref={insightListRef}>
                 {insightsLoading ? (
                   <div className="placeholder-content" style={{ padding: '40px 0', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', color: 'var(--text-muted)', textAlign: 'center' }}>
                     <Loader2 className="animate-spin" size={24} style={{ color: 'var(--accent-primary)' }} />
@@ -5045,33 +5075,38 @@ function TrialsView() {
                 </tr>
               </thead>
               <tbody>
-                {trials.map((trial) => (
-                  <tr key={trial.id}>
-                    <td className="trial-id">
-                      <a 
-                        href={`https://clinicaltrials.gov/study/${trial.id}`} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="trial-link"
-                      >
-                        {trial.id} <ExternalLink size={12} style={{ display: 'inline-block', verticalAlign: 'middle' }} />
-                      </a>
-                    </td>
-                    <td className="trial-title" title={trial.title}>
-                      <a 
-                        href={`https://clinicaltrials.gov/study/${trial.id}`} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="trial-link-title"
-                      >
-                        {trial.title}
-                      </a>
-                    </td>
-                    <td><span className={`status-badge ${trial.status.toLowerCase()}`}>{trial.status}</span></td>
-                    <td>{trial.phase}</td>
-                    <td className="trial-sponsor">{trial.sponsor}</td>
-                  </tr>
-                ))}
+                {trials.map((trial) => {
+                  const statusLabel = formatTrialStatus(trial.status);
+                  const statusClass = getTrialStatusBadgeClass(trial.rawStatus || trial.status);
+                  const phaseLabel = formatTrialPhase(trial.phase);
+                  return (
+                    <tr key={trial.id}>
+                      <td className="trial-id">
+                        <a 
+                          href={`https://clinicaltrials.gov/study/${trial.id}`} 
+                          target="_blank" 
+                          rel="noreferrer"
+                          className="trial-link"
+                        >
+                          {trial.id} <ExternalLink size={12} style={{ display: 'inline-block', verticalAlign: 'middle' }} />
+                        </a>
+                      </td>
+                      <td className="trial-title" title={trial.title}>
+                        <a 
+                          href={`https://clinicaltrials.gov/study/${trial.id}`} 
+                          target="_blank" 
+                          rel="noreferrer"
+                          className="trial-link-title"
+                        >
+                          {trial.title}
+                        </a>
+                      </td>
+                      <td><span className={`status-badge ${statusClass}`}>{statusLabel}</span></td>
+                      <td>{phaseLabel}</td>
+                      <td className="trial-sponsor">{trial.sponsor}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

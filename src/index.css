@@ -3,8 +3,8 @@
 :root {
   --bg-main: #0a0a0c;
   --bg-card: rgba(22, 22, 28, 0.78);
-  --bg-header: rgba(10, 10, 14, 0.92);
-  --bg-mobile-header: rgba(10, 12, 24, 0.96);
+  --bg-header: rgba(10, 12, 24, 0.96);
+  --bg-mobile-header: rgba(10, 12, 24, 0.98);
   --accent-primary: #8b5cf6;
   --accent-secondary: #06b6d4;
   --text-main: #f8fafc;
@@ -41,8 +41,8 @@
 body:not(.dark-theme) {
   --bg-main: #f8fafc;
   --bg-card: rgba(255, 255, 255, 0.82);
-  --bg-header: rgba(248, 250, 252, 0.94);
-  --bg-mobile-header: rgba(248, 250, 252, 0.97);
+  --bg-header: rgba(248, 250, 252, 0.97);
+  --bg-mobile-header: rgba(248, 250, 252, 0.98);
   --accent-primary: #7c3aed;
   --accent-secondary: #0891b2;
   --text-main: #0f172a;

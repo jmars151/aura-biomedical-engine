@@ -1,4 +1,5 @@
 import { isProteinTypeOrId, isTrialTypeOrId, normalizeEntityType } from './routing';
+import { formatTrialPhase, formatTrialStatus } from './trialFormat';
 
 export function evaluateLipinski({ weight, logP, donors, acceptors }) {
   const checks = [
@@ -160,8 +161,9 @@ export function buildEntityDigest({
   if (isTrial) {
     const titleText = entityMeta?.briefTitle || item.name || item.id;
     const sponsorText = entityMeta?.sponsor ? `Lead sponsor: ${entityMeta.sponsor}.` : null;
-    const statusText = entityMeta?.overallStatus
-      ? `Overall status: ${entityMeta.overallStatus}.`
+    const readableStatus = entityMeta?.overallStatus ? formatTrialStatus(entityMeta.overallStatus) : '';
+    const statusText = readableStatus
+      ? `Overall status: ${readableStatus}.`
       : item.details && item.details.trim()
         ? item.details
         : null;
@@ -169,6 +171,11 @@ export function buildEntityDigest({
     const overviewParts = [titleText];
     if (sponsorText) overviewParts.push(sponsorText);
     if (statusText) overviewParts.push(statusText);
+
+    const formattedPhase =
+      metrics?.value2 && metrics.value2 !== 'N/A'
+        ? formatTrialPhase(metrics.value2)
+        : entityMeta?.phaseLabel || 'N/A';
 
     const hasDesign =
       metrics &&
@@ -179,7 +186,7 @@ export function buildEntityDigest({
     const designText = loading && !metrics
       ? 'Loading ClinicalTrials.gov study design...'
       : hasDesign
-        ? `Enrollment: ${metrics.value1}. Phase: ${metrics.value2}. Completion: ${metrics.value3}.`
+        ? `Enrollment: ${metrics.value1}. Phase: ${formattedPhase}. Completion: ${metrics.value3}.`
         : 'No ClinicalTrials.gov enrollment or phase data is available for this study.';
 
     const conditions =
@@ -198,7 +205,7 @@ export function buildEntityDigest({
     return {
       title: 'Clinical Study Summary',
       subtitle: 'Factual summary built from ClinicalTrials.gov study records',
-      statusTag: entityMeta?.overallStatus || (metrics?.value2 && metrics.value2 !== 'N/A' ? metrics.value2 : 'Clinical Trial'),
+      statusTag: readableStatus || (formattedPhase !== 'N/A' ? formattedPhase : 'Clinical Trial'),
       cards: [
         {
           id: 'overview',
